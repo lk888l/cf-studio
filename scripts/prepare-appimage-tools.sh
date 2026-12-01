@@ -72,7 +72,7 @@ download_verified \
   "c107b49d84edbffc6ab226ed1007e0626a4f7aa2c3a36b7782bef62351d49e94"
 download_verified \
   "linuxdeploy-plugin-appimage.AppImage" \
-  "https://github.com/linuxdeploy/linuxdeploy-plugin-appimage/releases/download/continuous/linuxdeploy-plugin-appimage-x86_64.AppImage" \
-  "0441769ab38009504d2678c38cd7e526955388dd30a215b4a20afaa5471652f2"
+  "https://github.com/linuxdeploy/linuxdeploy-plugin-appimage/releases/download/1-alpha-20250213-1/linuxdeploy-plugin-appimage-x86_64.AppImage" \
+  "992d502a248e14ab185448ddf6f6e7d25558cb84d4623c354c3af350c25fccb3"
 
 echo "Pinned AppImage tools are ready in ${tools_dir}."
