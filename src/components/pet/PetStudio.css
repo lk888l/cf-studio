@@ -146,3 +146,9 @@
 
 .pet-name-error { display: block; margin-top: 5px; color: #b66b73; font-size: 9px; line-height: 1.6; }
 .pet-editor-meta input[aria-invalid="true"] { border-color: #d99ba5; }
+
+.c3-ota { display: grid; gap: 16px; align-content: start; }
+.c3-ota h2, .c3-ota-fields { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; }
+.c3-ota-fields label { display: grid; gap: 5px; }
+.c3-ota input { max-width: 100%; padding: 5px; }
+.c3-ota progress { width: 100%; }

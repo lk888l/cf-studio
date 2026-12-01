@@ -1,0 +1,7 @@
+{
+  "product": "espc3_integrated",
+  "target": "esp32c3",
+  "version": "1.3.3",
+  "size": 1773568,
+  "sha256": "6278762546b0fe0974c12035a7469d72828ab3f0264cf3fb23e3f4148dc47ebd"
+}

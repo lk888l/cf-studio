@@ -5547,6 +5547,7 @@ dependencies = [
  "pc-monitor-core",
  "pc-monitor-windows",
  "probe-rs",
+ "reqwest",
  "serde",
  "serde_json",
  "serial-windows",
