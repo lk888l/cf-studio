@@ -5617,6 +5617,7 @@ dependencies = [
  "foc-drive",
  "futures-util",
  "getrandom 0.4.3",
+ "hex",
  "ihex",
  "object",
  "pc-monitor-core",
