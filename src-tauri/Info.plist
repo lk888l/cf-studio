@@ -3,6 +3,6 @@
 <plist version="1.0">
   <dict>
     <key>NSBluetoothAlwaysUsageDescription</key>
-    <string>连接 ZX-D30 蓝牙模块以遥控 WL1 轮腿小车。</string>
+    <string>通过蓝牙遥控 WL1 轮腿小车，或连接 ESP32-C3 掌机进行固件升级。</string>
   </dict>
 </plist>

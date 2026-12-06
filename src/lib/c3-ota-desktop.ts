@@ -1,5 +1,5 @@
-import { invoke } from "@tauri-apps/api/core";
-import { checkHost, imageVersion, maxImageSize, type ImageInfo, type OtaRequest } from "./c3-ota";
+import { Channel, invoke } from "@tauri-apps/api/core";
+import { checkHost, imageVersion, maxImageSize, readStatus, type ImageInfo, type OtaRequest } from "./c3-ota";
 
 export interface Firmware {
   bytes: ArrayBuffer;
@@ -14,7 +14,7 @@ async function inspect(bytes: ArrayBuffer, label: string): Promise<Firmware> {
 }
 export async function localFirmware(file: File): Promise<Firmware> {
   if (!/\.bin$/i.test(file.name) || file.size > maxImageSize)
-    throw Error("请选择 2 MiB 以内的签名 .bin 应用镜像");
+    throw Error("请选择不超过 1,984 KiB 的签名 .bin 应用镜像");
   return inspect(await file.arrayBuffer(), file.name);
 }
 export async function bundledFirmware(): Promise<Firmware> {
@@ -53,4 +53,35 @@ export function desktopRequest(host: string): OtaRequest {
       bytes: body instanceof ArrayBuffer ? Array.from(new Uint8Array(body)) : null,
       json: body && !(body instanceof ArrayBuffer) ? body : null,
     });
+}
+
+export interface BleDevice {
+  id: string;
+  name: string;
+  address: string;
+  rssi: number | null;
+}
+
+export const scanBleDevices = () => invoke<BleDevice[]>("c3_ble_scan");
+export const bleStatus = async (id: string) =>
+  readStatus(await invoke<Record<string, unknown>>("c3_ble_status", { id }));
+export const cancelBleInstall = (id: string) => invoke<void>("c3_ble_cancel", { id });
+
+export interface BleProgress {
+  received: number;
+  phase: "uploading" | "rebooting";
+}
+
+export async function installBleFirmware(id: string, firmware: Firmware, report: (p: BleProgress) => void, canceled: () => boolean) {
+  const imageBase64 = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(reader.error ?? Error("读取固件失败"));
+    reader.onload = () => resolve(String(reader.result).split(",")[1]!);
+    reader.readAsDataURL(new Blob([firmware.bytes]));
+  });
+  const progress = new Channel<BleProgress>();
+  if (canceled()) throw Error("已取消传输");
+  progress.onmessage = report;
+  const { version, sha256 } = firmware.info;
+  return readStatus(await invoke<Record<string, unknown>>("c3_ble_install", { id, imageBase64, version, sha256, progress }));
 }

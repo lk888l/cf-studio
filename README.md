@@ -243,8 +243,10 @@ deb 与 AppImage 输出到 `src-tauri/target/release/bundle/`。电子琴交互�
 
 Legacy 兼容记录以本地 WL1 的 `feature/framework@8f8eb82` 和 2026-08-24 尚未提交的工作树源码为双层基线；Flash 参数保存另按 `428f199` 与 2026-09-25 工作树核验，见参数保存指南；该工作树仍在变化，不能用 commit 唯一标识。任何后续改动都应重新核对 `commands.md`、`communication_module.cpp`、`motion_control_module.cpp` 并完成台架验证。
 
-## ESP32-C3 GameBox Wi-Fi 固件升级
+## ESP32-C3 GameBox 固件升级
 
 从签名发布目录运行 `node scripts/sync-gamebox-ota.mjs <release目录>`，检查最终 app 的产品、版本、签名块格式、大小与 SHA-256，并将它随本软件发布。目录应包含 `firmware.bin` 和 `manifest.json`。签名私钥由固件发布方保管。原来使用单 factory 分区的掌机需先通过 USB 迁移到双槽 OTA 固件。
 
 在「ESP-C3 桌宠」工作台打开「固件升级」。电脑与掌机连到同一网段，或连接掌机热点。掌机选择 Settings → Firmware Update 并开启升级窗口，输入地址和六位码。选择内置签名固件或本地 .bin 文件，然后点击安装。写入进度按掌机回执显示，重启并通过验证后显示运行版本和槽位。超时后可以重新打开设备升级页读取结果。
+
+使用蓝牙时，在同一页选择「蓝牙 → 搜索附近掌机」，选中设备并读取状态。首次配对按系统提示输入掌机 OLED 上的六位码。核对设备名、当前版本与目标版本后确认安装。传输中断后重连并从头上传。传完后的重启会自动重新连接同一台掌机，确认作业号和运行版本后显示成功。蓝牙模式支持关闭 Wi-Fi。1.3.x 掌机须先通过现有 Wi-Fi 入口安装支持 BLE OTA 的基线（1.4.0 或更高）。

@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod bluetooth;
+mod c3_ble_ota;
 mod c3_ota;
 mod commands;
 mod deskpet;
@@ -66,6 +67,7 @@ pub fn run() {
         .manage(desktop::DesktopState::default())
         .manage(state::AppState::default())
         .manage(bluetooth::BluetoothState::default())
+        .manage(c3_ble_ota::OtaState::default())
         .manage(gamebox::GameBoxState::default())
         .manage(deskpet::PetState::default())
         .manage(knob::KnobState::default())
@@ -140,6 +142,10 @@ pub fn run() {
             commands::pet_disconnect,
             commands::pet_snapshot,
             c3_ota::c3_ota_request,
+            c3_ble_ota::c3_ble_scan,
+            c3_ble_ota::c3_ble_status,
+            c3_ble_ota::c3_ble_install,
+            c3_ble_ota::c3_ble_cancel,
             commands::pet_command,
             sticks3_network::sticks3_network_discover,
             sticks3_network::sticks3_network_probe,

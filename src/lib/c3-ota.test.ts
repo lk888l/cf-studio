@@ -1,6 +1,6 @@
 import { bundledFirmware } from "./c3-ota-desktop";
 import { test, expect } from "vitest";
-import { imageVersion, checkHost, uploadFirmware, waitForBoot, type OtaRequest } from "./c3-ota";
+import { imageVersion, checkHost, maxImageSize, newerFirmware, uploadFirmware, waitForBoot, type OtaRequest } from "./c3-ota";
 function fixture() {
   const data = new Uint8Array(20480);
   data[0] = 0xe9;
@@ -19,6 +19,13 @@ test("拒绝异型、无签名应用与非法主机地址", () => {
   expect(() => imageVersion(bytes)).toThrow();
   expect(() => imageVersion(fixture().slice(0, -4096))).toThrow();
   expect(() => checkHost("192.168.1.2:8000")).toThrow();
+});
+
+test("使用实际 OTA 槽容量和设备相同的递增版本规则", () => {
+  expect(maxImageSize).toBe(0x1f0000);
+  expect(newerFirmware("1.10.0", "1.9.99")).toBe(true);
+  for (const v of ["1.3.3", "1.2.10", "1.3", "1.03.4", "4294967296.0.0"])
+    expect(newerFirmware(v, "1.3.3")).toBe(false);
 });
 test("设备确认每一块的偏移，重启后校验运行版本与任务编号", async () => {
   const b = fixture();

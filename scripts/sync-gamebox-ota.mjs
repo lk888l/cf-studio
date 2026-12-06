@@ -19,7 +19,7 @@ if (
   manifest.target !== "esp32c3" ||
   !/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(manifest.version) ||
   image.length < 8192 ||
-  image.length > 2 * 1024 * 1024 ||
+  image.length > 0x1f0000 ||
   image.length % 4096 ||
   image[0] !== 0xe9 ||
   image.readUInt16LE(12) !== 5 ||

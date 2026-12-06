@@ -35,6 +35,7 @@ struct DiscoveredDevice {
 #[derive(Default)]
 pub struct BluetoothState {
     devices: Mutex<BTreeMap<String, DiscoveredDevice>>,
+    c3_devices: Mutex<BTreeMap<String, DiscoveredDevice>>,
     scanning: tokio::sync::Mutex<()>,
 }
 
@@ -49,6 +50,14 @@ async fn bounded<T>(
 
 impl BluetoothState {
     pub async fn scan(&self) -> Result<Vec<BluetoothDeviceOption>, String> {
+        self.discover(false).await
+    }
+
+    pub async fn scan_c3(&self) -> Result<Vec<BluetoothDeviceOption>, String> {
+        self.discover(true).await
+    }
+
+    async fn discover(&self, c3: bool) -> Result<Vec<BluetoothDeviceOption>, String> {
         let _scan = self
             .scanning
             .try_lock()
@@ -86,11 +95,23 @@ impl BluetoothState {
                     let name = properties.local_name.unwrap_or_default();
                     // Keep renamed modules visible even when they omit service
                     // UUIDs in advertising. GATT validation happens on connect.
-                    if !properties.services.contains(&uuid_from_u16(0xffe0)) && name.is_empty() {
+                    if c3 {
+                        if !properties
+                            .services
+                            .iter()
+                            .any(|uuid| crate::c3_ble_ota::is_advertisement(uuid.as_u128()))
+                        {
+                            continue;
+                        }
+                    } else if !properties.services.contains(&uuid_from_u16(0xffe0))
+                        && name.is_empty()
+                    {
                         continue;
                     }
                     let id = format!("{index}:{}", peripheral.id());
-                    let name = if name.is_empty() {
+                    let name = if name.is_empty() && c3 {
+                        "ESP32-C3 BLE OTA".to_owned()
+                    } else if name.is_empty() {
                         "ZX-D30 / FFE0 设备".to_owned()
                     } else {
                         name
@@ -112,8 +133,18 @@ impl BluetoothState {
             }
         }
         options.sort_by(|a, b| b.rssi.cmp(&a.rssi).then_with(|| a.name.cmp(&b.name)));
-        *self.devices.lock().map_err(|_| "蓝牙发现状态已损坏")? = devices;
+        let cache = if c3 { &self.c3_devices } else { &self.devices };
+        *cache.lock().map_err(|_| "蓝牙发现状态已损坏")? = devices;
         Ok(options)
+    }
+
+    pub fn c3_peripheral(&self, id: &str) -> Result<Peripheral, String> {
+        self.c3_devices
+            .lock()
+            .map_err(|_| "蓝牙发现状态已损坏")?
+            .get(id)
+            .map(|device| device.peripheral.clone())
+            .ok_or_else(|| "所选掌机不在扫描列表中，请重新扫描".to_owned())
     }
 
     pub fn open(&self, id: &str) -> Result<BluetoothTransport, String> {

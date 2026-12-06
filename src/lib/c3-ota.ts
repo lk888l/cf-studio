@@ -1,4 +1,14 @@
-export const maxImageSize = 2 * 1024 * 1024;
+export const maxImageSize = 0x1f0000;
+
+export function newerFirmware(target: string, running: string): boolean {
+  const version = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
+  if (!version.test(target) || !version.test(running)) return false;
+  const next = target.split(".").map(Number);
+  const current = running.split(".").map(Number);
+  if ([...next, ...current].some((n) => n > 0xffffffff)) return false;
+  const index = next.findIndex((n, i) => n !== current[i]);
+  return index >= 0 && next[index]! > current[index]!;
+}
 export interface ImageInfo {
   size: number;
   version: string;

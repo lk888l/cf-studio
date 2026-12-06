@@ -295,7 +295,7 @@ export function PetStudio({ onBack }: { onBack: () => void }) {
         <button type="button" className={`pet-preset pet-preset--new${style === 4 ? " is-active" : ""}`} disabled={Boolean(busy)} onClick={() => { loadProject(newPetProject()); setNotice("空白宠物已创建，从待机动作开始绘制吧。"); }}><span className="pet-new-icon"><Plus size={23} /></span><span><strong>自己画一个</strong><small>64 × 32，任你想象</small></span></button>
       </div>
       <div className="pet-sidebar-note"><Heart size={21} /><strong>小屏幕，也有小情绪</strong><p>眨眼、吃东西、打瞌睡。每个动作都能亲手画出来。</p></div>
-      </> : <div className="pet-monitor-sidebar"><Wifi size={30} /><h2>{tab === "ota" ? "掌机固件" : "电脑状态，随时可见"}</h2><p>{tab === "ota" ? "使用掌机显示的 IP 和升级码连接设备。" : "电脑采集系统指标，ESP32-C3 通过 Wi-Fi 接收。无需 USB 连接，切换页面后也会继续运行。"}</p></div>}
+      </> : <div className="pet-monitor-sidebar"><Wifi size={30} /><h2>{tab === "ota" ? "掌机固件" : "电脑状态，随时可见"}</h2><p>{tab === "ota" ? "通过蓝牙或 Wi-Fi 安装签名固件。" : "电脑采集系统指标，ESP32-C3 通过 Wi-Fi 接收。无需 USB 连接，切换页面后也会继续运行。"}</p></div>}
       {tab === "pet" && <div className={`pet-connection-state${snapshot.connected ? " is-online" : ""}`}><i /><span><strong>{snapshot.connected ? "ESP32-C3 已连接" : "本地创作模式"}</strong><small>{snapshot.portName ?? "可随时编辑、预览和导出"}</small></span></div>}
     </LiquidGlass>
 
