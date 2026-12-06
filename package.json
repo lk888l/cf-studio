@@ -22,15 +22,15 @@
     "bundle:linux": "bash scripts/package-linux.sh"
   },
   "dependencies": {
-    "@tauri-apps/api": "^2.13.0",
+    "@tauri-apps/api": "^2.0.0",
     "lucide-react": "^1.84.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.6.9",
-    "@tauri-apps/cli": "^2.13.0",
-    "@types/node": "^26.6.11",
+    "@tauri-apps/cli": "^2.0.0",
+    "@types/node": "^24.13.3",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.0",
