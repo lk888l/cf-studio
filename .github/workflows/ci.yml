@@ -104,6 +104,10 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run bundle:windows
+      - name: Check Windows installer SHA-256 sums
+        shell: bash
+        working-directory: src-tauri/target/x86_64-pc-windows-msvc/release/bundle
+        run: sha256sum -c SHA256SUMS
       - name: Verify Windows installer payloads
         shell: powershell
         run: ./scripts/check-windows-installers.ps1

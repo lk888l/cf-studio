@@ -23,11 +23,19 @@ try {
         if ($files.Count -eq 0) { throw "Missing Windows installer matching $pattern." }
         foreach ($file in $files) {
             if ($file.Length -eq 0) { throw "Empty Windows installer: $($file.FullName)" }
-            $hash = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            $sha256 = [Security.Cryptography.SHA256]::Create()
+            $stream = $file.OpenRead()
+            try {
+                $hash = [BitConverter]::ToString($sha256.ComputeHash($stream)).Replace('-', '').ToLowerInvariant()
+            } finally {
+                $stream.Dispose()
+                $sha256.Dispose()
+            }
             "$hash  $($file.Directory.Name)/$($file.Name)"
         }
     }
-    [System.IO.File]::WriteAllLines($checksumFile, [string[]]$checksums)
+    # GNU sha256sum treats carriage returns as part of the filename.
+    [System.IO.File]::WriteAllText($checksumFile, ($checksums -join "`n") + "`n")
     Write-Output "Windows installers and SHA256SUMS are ready in $bundleDir."
 } finally {
     Pop-Location
