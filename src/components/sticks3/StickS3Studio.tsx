@@ -101,7 +101,7 @@ export function StickS3Studio({ onBack }: { onBack: () => void }) {
     setNetworkHost(ip); setDapMode("network"); setPage("dap");
     setError(""); setNotice("请在 S3 屏幕打开 W-DAP，然后点击“连接并打开工作区”。");
   };
-  const useNetwork = (probe: ProbeInfo, protocol: DapProtocol) => {
+  const handleUseNetwork = (probe: ProbeInfo, protocol: DapProtocol) => {
     void run("正在打开无线调试工作区", async () => {
       // Configuration is complete; release the serial lifecycle lock before
       // sharing the existing flash worker. The device's Wi-Fi stays connected.
@@ -147,7 +147,7 @@ export function StickS3Studio({ onBack }: { onBack: () => void }) {
             <button type="button" role="tab" id="s3-flash-tab" aria-controls="s3-flash-panel" aria-selected={dapMode === "flash"} disabled={firmwareBusy || Boolean(busy)} onClick={() => setDapMode("flash")}><Cpu size={17} />调试工作区 · USB / Wi-Fi</button>
             <button type="button" role="tab" id="s3-network-tab" aria-controls="s3-network-panel" aria-selected={dapMode === "network"} disabled={firmwareBusy || Boolean(busy)} onClick={() => setDapMode("network")}><Wifi size={17} />添加无线设备</button>
           </div>
-          <div id="s3-network-panel" role="tabpanel" aria-labelledby="s3-network-tab" hidden={dapMode !== "network"}><NetworkProbe host={networkHost} onHost={setNetworkHost} busy={Boolean(busy) || firmwareBusy} run={run} onSetup={() => setPage("radio")} onUse={useNetwork} /></div>
+          <div id="s3-network-panel" role="tabpanel" aria-labelledby="s3-network-tab" hidden={dapMode !== "network"}><NetworkProbe host={networkHost} onHost={setNetworkHost} busy={Boolean(busy) || firmwareBusy} run={run} onSetup={() => setPage("radio")} onUse={handleUseNetwork} /></div>
           <div id="s3-flash-panel" role="tabpanel" aria-labelledby="s3-flash-tab" hidden={dapMode !== "flash"}><FirmwarePage product="sticks3" connected={snapshot.connected} connectionBusy={Boolean(busy)} onBusyChange={handleFirmwareBusy} networkProbes={networkProbes} requestedProbe={requestedProbe} onFindNetwork={() => setDapMode("network")} /></div>
           <details className="s3-dap-guide"><summary>SWD / JTAG 接线与 BLE 调试</summary><DapGuide snapshot={snapshot} onRadio={() => { if (!firmwareBusyRef.current && !active.current) setPage("radio"); }} /></details>
         </div>
