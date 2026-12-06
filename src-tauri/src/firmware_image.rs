@@ -149,7 +149,7 @@ pub struct PreparedImage {
 }
 
 pub fn sha256(data: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(data))
+    hex::encode(Sha256::digest(data))
 }
 
 fn validate_range(address: u64, length: usize, selection: TargetSelection) -> Result<(), String> {
@@ -522,20 +522,20 @@ mod tests {
     fn elf_uses_physical_load_address_and_ignores_bss() {
         let mut bytes = vec![0; 120];
         bytes[..7].copy_from_slice(b"\x7fELF\x01\x01\x01");
-        bytes[16..18].copy_from_slice(&elf::ET_EXEC.to_le_bytes());
-        bytes[18..20].copy_from_slice(&elf::EM_ARM.to_le_bytes());
+        bytes[16..18].copy_from_slice(&elf::ET_EXEC.0.to_le_bytes());
+        bytes[18..20].copy_from_slice(&elf::EM_ARM.0.to_le_bytes());
         bytes[20..24].copy_from_slice(&1_u32.to_le_bytes());
         bytes[28..32].copy_from_slice(&52_u32.to_le_bytes());
         bytes[40..42].copy_from_slice(&52_u16.to_le_bytes());
         bytes[42..44].copy_from_slice(&32_u16.to_le_bytes());
         bytes[44..46].copy_from_slice(&2_u16.to_le_bytes());
-        bytes[52..56].copy_from_slice(&elf::PT_LOAD.to_le_bytes());
+        bytes[52..56].copy_from_slice(&elf::PT_LOAD.0.to_le_bytes());
         bytes[56..60].copy_from_slice(&116_u32.to_le_bytes());
         bytes[60..64].copy_from_slice(&0x2000_0000_u32.to_le_bytes());
         bytes[64..68].copy_from_slice(&(FLASH_START as u32 + 0x4000).to_le_bytes());
         bytes[68..72].copy_from_slice(&4_u32.to_le_bytes());
         bytes[72..76].copy_from_slice(&4_u32.to_le_bytes());
-        bytes[84..88].copy_from_slice(&elf::PT_LOAD.to_le_bytes());
+        bytes[84..88].copy_from_slice(&elf::PT_LOAD.0.to_le_bytes());
         bytes[96..100].copy_from_slice(&0x2000_0010_u32.to_le_bytes());
         bytes[104..108].copy_from_slice(&100_u32.to_le_bytes());
         bytes[116..120].copy_from_slice(&[1, 2, 3, 4]);

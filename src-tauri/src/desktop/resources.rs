@@ -32,11 +32,15 @@ pub struct ResourceSampler {
     #[cfg(target_os = "windows")]
     processes: pc_monitor_windows::ProcessTreeSampler,
     #[cfg(not(target_os = "windows"))]
-    ancestry: System,
-    #[cfg(not(target_os = "windows"))]
-    system: System,
+    processes: Option<ProcessSystems>,
     baseline: Option<Baseline>,
     cached: ResourceUsage,
+}
+
+#[cfg(not(target_os = "windows"))]
+struct ProcessSystems {
+    ancestry: System,
+    usage: System,
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -119,41 +123,49 @@ impl ResourceSampler {
 
     #[cfg(not(target_os = "windows"))]
     fn process_usage(&mut self) -> ResourceUsage {
+        let ProcessSystems { ancestry, usage } = match &mut self.processes {
+            Some(systems) => systems,
+            slot @ None => {
+                let (Ok(ancestry), Ok(usage)) = (System::new(), System::new()) else {
+                    return ResourceUsage::default();
+                };
+                slot.insert(ProcessSystems { ancestry, usage })
+            }
+        };
         // Process refresh only updates the global CPU on some platforms; load
         // the logical CPU list once for the same 0–100% scale as Task Manager.
-        if self.system.cpus().is_empty() {
-            self.system.refresh_cpu_usage();
+        if usage.cpus().is_empty() {
+            usage.refresh_cpu_usage();
         }
         let root = Pid::from_u32(std::process::id());
         let minimal = ProcessRefreshKind::nothing().without_tasks();
         // Linux updates per-process CPU times even for a minimal refresh. Use
         // a separate System for discovery so it cannot erase the CPU delta.
-        self.ancestry
-            .refresh_processes_specifics(ProcessesToUpdate::All, true, minimal);
+        ancestry.refresh_processes_specifics(ProcessesToUpdate::All, true, minimal);
         let pids = descendants(
             root,
-            self.ancestry
+            ancestry
                 .processes()
                 .iter()
                 .map(|(&pid, process)| (pid, process.parent())),
         );
-        self.system.refresh_processes_specifics(
+        usage.refresh_processes_specifics(
             ProcessesToUpdate::Some(&pids),
             true,
             minimal.with_cpu().with_memory(),
         );
-        let logical_cpus = self.system.cpus().len();
+        let logical_cpus = usage.cpus().len();
         let mut next = ResourceUsage::default();
         let mut total_cpu = 0.0;
         let mut total_memory = 0_u64;
         for pid in pids {
-            if let Some(process) = self.system.process(pid) {
+            if let Some(process) = usage.process(pid) {
                 total_cpu += process.cpu_usage();
                 total_memory = total_memory.saturating_add(process.memory());
                 next.process_count += 1;
             }
         }
-        if let Some(backend) = self.system.process(root) {
+        if let Some(backend) = usage.process(root) {
             next.memory_bytes = Some(total_memory);
             next.backend_memory_bytes = Some(backend.memory());
             // A CPU percentage needs two real samples, including after resume.
