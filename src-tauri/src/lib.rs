@@ -1,14 +1,20 @@
 #![forbid(unsafe_code)]
 
 mod bluetooth;
+mod c3_ota;
 mod commands;
+mod deskpet;
+mod desktop;
 mod firmware;
 mod firmware_image;
 mod firmware_target;
 mod firmware_usb;
+mod foc;
 mod gamebox;
+mod knob;
 mod mifare;
 mod nfc;
+mod pc_monitor;
 mod pn532;
 mod protocol;
 mod state;
@@ -46,16 +52,48 @@ fn refuse_linux_root_execution() {
 pub fn run() {
     #[cfg(target_os = "linux")]
     refuse_linux_root_execution();
-    tauri::Builder::default()
+    let mut builder = tauri::Builder::default();
+    if !desktop::is_ui_worker() {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            if args.iter().any(|arg| arg == "--show")
+                || !args.iter().any(|arg| arg == "--background")
+            {
+                desktop::request_show_main(app);
+            }
+        }));
+    }
+    builder
+        .manage(desktop::DesktopState::default())
         .manage(state::AppState::default())
         .manage(bluetooth::BluetoothState::default())
         .manage(gamebox::GameBoxState::default())
+        .manage(deskpet::PetState::default())
+        .manage(knob::KnobState::default())
+        .manage(foc::MotorHost::default())
+        .manage(pc_monitor::PcMonitorState::default())
         .manage(nfc::NfcState::default())
         .manage(sticks3::StickS3State::default())
         .manage(sticks3_network::StickS3NetworkState::default())
         .manage(commands::ProductSessionLifecycle::default())
         .manage(firmware::FirmwareState::default())
+        .setup(desktop::setup)
         .invoke_handler(tauri::generate_handler![
+            desktop::desktop_enter_background,
+            desktop::desktop_save_preferences,
+            desktop::storage_api::user_config_status,
+            desktop::storage_api::user_config_get,
+            desktop::storage_api::user_config_set,
+            desktop::storage_api::user_config_import,
+            desktop::storage_api::user_config_retry,
+            desktop::storage_api::user_config_reset,
+            desktop::storage_api::user_config_flush,
+            desktop::lifecycle::desktop_ui_ready,
+            desktop::lifecycle::desktop_complete_close,
+            desktop::lifecycle::desktop_cancel_close,
+            pc_monitor::pc_monitor_start,
+            pc_monitor::pc_monitor_stop,
+            pc_monitor::pc_monitor_snapshot,
+            pc_monitor::pc_monitor_devices,
             firmware::firmware_status,
             firmware::firmware_list_probes,
             firmware::firmware_inspect,
@@ -68,6 +106,15 @@ pub fn run() {
             firmware_usb::firmware_usb_support,
             firmware_usb::firmware_install_usb_support,
             commands::list_serial_ports,
+            foc::foc_connect,
+            foc::foc_listen,
+            foc::foc_snapshot,
+            foc::foc_action,
+            foc::foc_stop,
+            foc::foc_release,
+            knob::knob_connect,
+            knob::knob_disconnect,
+            knob::knob_request,
             commands::scan_bluetooth_devices,
             commands::connect_device,
             commands::disconnect_device,
@@ -89,12 +136,30 @@ pub fn run() {
             commands::sticks3_disconnect,
             commands::sticks3_snapshot,
             commands::sticks3_request,
+            commands::pet_connect,
+            commands::pet_disconnect,
+            commands::pet_snapshot,
+            c3_ota::c3_ota_request,
+            commands::pet_command,
             sticks3_network::sticks3_network_discover,
             sticks3_network::sticks3_network_probe,
         ])
         .build(tauri::generate_context!())
         .expect("WL1 Studio 初始化失败")
         .run(|app, event| {
+            if let tauri::RunEvent::ExitRequested { api, .. } = &event {
+                if desktop::is_ui_worker() && !desktop::lifecycle::exit_authorized(app) {
+                    api.prevent_exit();
+                    desktop::request_quit(app);
+                    return;
+                }
+                // The UI owns hardware jobs; wait for its accepted shutdown
+                // before the tray stops the sender and exits.
+                if desktop::defer_exit_to_ui(app) {
+                    api.prevent_exit();
+                    return;
+                }
+            }
             // A normal close must not abort a flash sector halfway through.
             // Force-killing the process or power loss cannot be prevented here.
             if app.state::<firmware::FirmwareState>().snapshot().busy {
@@ -105,28 +170,55 @@ pub fn run() {
                     } => {
                         api.prevent_close();
                     }
-                    tauri::RunEvent::ExitRequested { api, .. } => api.prevent_exit(),
+                    tauri::RunEvent::ExitRequested { api, .. } => {
+                        desktop::lifecycle::authorize_exit(app, false);
+                        api.prevent_exit();
+                    }
                     _ => {}
                 }
                 return;
+            }
+            if let tauri::RunEvent::ExitRequested { api, code, .. } = &event {
+                if !desktop::confirm_quit(app, *code) {
+                    api.prevent_exit();
+                    return;
+                }
+            }
+            match &event {
+                tauri::RunEvent::WindowEvent {
+                    label,
+                    event: tauri::WindowEvent::CloseRequested { api, .. },
+                    ..
+                } if label == "main" => {
+                    api.prevent_close();
+                    desktop::request_close(app);
+                    return;
+                }
+                // Destruction of the last WebView must keep the native
+                // tray and sender alive. Explicit Quit uses Some(code).
+                tauri::RunEvent::ExitRequested {
+                    code: None, api, ..
+                } if app.state::<desktop::DesktopState>().tray_available() => {
+                    api.prevent_exit();
+                    return;
+                }
+                _ => {}
+            }
+            #[cfg(target_os = "macos")]
+            if matches!(event, tauri::RunEvent::Reopen { .. }) {
+                desktop::request_show_main(app);
             }
             if matches!(
                 event,
                 tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit
             ) {
-                let state = app.state::<state::AppState>();
-                let gamebox = app.state::<gamebox::GameBoxState>();
-                let nfc = app.state::<nfc::NfcState>();
-                let sticks3 = app.state::<sticks3::StickS3State>();
+                let _ = app.state::<pc_monitor::PcMonitorState>().0.stop(None);
                 let lifecycle = app.state::<commands::ProductSessionLifecycle>();
                 let _lifecycle = lifecycle
                     .0
                     .lock()
                     .unwrap_or_else(|error| error.into_inner());
-                let _ = state.disconnect(None);
-                let _ = gamebox.disconnect(None);
-                let _ = nfc.disconnect(None);
-                let _ = sticks3.disconnect(None);
+                let _ = desktop::disconnect_products(app);
             }
         });
 }

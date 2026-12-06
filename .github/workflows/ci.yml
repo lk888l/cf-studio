@@ -57,9 +57,9 @@ jobs:
         if: runner.os == 'Linux'
         run: cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check
       - name: Run Clippy
-        run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --all-features --locked -- -D warnings
+        run: cargo clippy --manifest-path src-tauri/Cargo.toml --workspace --all-targets --all-features --locked -- -D warnings
       - name: Run Rust tests
-        run: cargo test --manifest-path src-tauri/Cargo.toml --all-features --locked
+        run: cargo test --manifest-path src-tauri/Cargo.toml --workspace --all-features --locked
 
   linux-package:
     name: Ubuntu package smoke test
@@ -83,6 +83,7 @@ jobs:
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: wl1-studio-linux-${{ github.sha }}
+          retention-days: 3
           if-no-files-found: error
           path: |
             src-tauri/target/release/bundle/deb/*.deb
