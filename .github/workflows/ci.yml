@@ -89,3 +89,35 @@ jobs:
             src-tauri/target/release/bundle/deb/*.deb
             src-tauri/target/release/bundle/appimage/*.AppImage
             src-tauri/target/release/bundle/SHA256SUMS
+
+  windows-package:
+    name: Windows x64 package smoke test
+    needs: [frontend, rust]
+    runs-on: windows-2022
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          cache: npm
+      - run: npm ci
+      - run: npm run bundle:windows
+      - name: Check Windows installer SHA-256 sums
+        shell: bash
+        working-directory: src-tauri/target/x86_64-pc-windows-msvc/release/bundle
+        run: sha256sum -c SHA256SUMS
+      - name: Verify Windows installer payloads
+        shell: powershell
+        run: ./scripts/check-windows-installers.ps1
+      - name: Upload unsigned Windows installers
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wl1-studio-windows-x64-${{ github.sha }}
+          retention-days: 3
+          if-no-files-found: error
+          path: |
+            src-tauri/target/x86_64-pc-windows-msvc/release/bundle/msi/*.msi
+            src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*-setup.exe
+            src-tauri/target/x86_64-pc-windows-msvc/release/bundle/SHA256SUMS
