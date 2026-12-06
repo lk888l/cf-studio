@@ -19,7 +19,8 @@
     "check:frontend": "npm run lint && npm run typecheck && npm test && npm run build",
     "check:rust": "cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check && cargo clippy --manifest-path src-tauri/Cargo.toml --workspace --all-targets --all-features --locked -- -D warnings && cargo test --manifest-path src-tauri/Cargo.toml --workspace --all-features --locked",
     "check": "npm run check:frontend && npm run check:rust",
-    "bundle:linux": "bash scripts/package-linux.sh"
+    "bundle:linux": "bash scripts/package-linux.sh",
+    "bundle:windows": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package-windows.ps1"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.13.0",

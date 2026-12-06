@@ -58,6 +58,7 @@ npm ci
 | `npm run check:rust` | Rust 格式、Clippy 和测试（均使用 lock） |
 | `npm run check` | 本地完整质量门禁 |
 | `npm run bundle:linux` | 在 Linux 原生构建 deb 与 AppImage |
+| `npm run bundle:windows` | 在 Windows 原生构建 x64 MSI 与 NSIS 安装包及 SHA-256 清单 |
 
 Rust 单独检查可直接运行 `npm run check:rust`。等价命令全部带 `--locked`，避免检查时静默改动依赖解析结果。
 
@@ -166,9 +167,9 @@ Mock 数据应可复现，测试中避免依赖真实时间和随机数。模拟
 
 ## 构建与发布
 
-前端产物位于 `dist/`，Tauri 产物位于 `src-tauri/target/`，均不提交。Ubuntu 使用 `npm run bundle:linux`；Windows 构建由目标平台原生执行。
+前端产物位于 `dist/`，Tauri 产物位于 `src-tauri/target/`，均不提交。Ubuntu 使用 `npm run bundle:linux`。在 Windows x64 上运行 `npm run bundle:windows`，即可在 `src-tauri/target/x86_64-pc-windows-msvc/release/bundle/` 下找到 `msi/*.msi`、`nsis/*-setup.exe` 和 `SHA256SUMS`。解压 CI 产物后，可在清单所在目录使用 Git Bash 的 `sha256sum -c SHA256SUMS` 核对两个安装包。
 
-CI 会在 Ubuntu/Windows 执行质量检查，并在 Ubuntu 构建 deb/AppImage 冒烟产物。CI 产物仍是未签名验证包，不能直接当作正式发行。版本同步、安装测试、签名、公证、校验和、SBOM 与实机发布门禁统一遵循[发布规范](release.md)，残余风险见[安全审计](security-audit.md)。
+CI 在前端和 Rust 质量检查通过后，分别在 Ubuntu 和 Windows 构建并上传未签名安装包，产物保留三天。版本同步、安装测试、签名、公证、校验和、SBOM 与实机发布门禁统一遵循[发布规范](release.md)，残余风险见[安全审计](security-audit.md)。
 
 ## 常见问题
 
