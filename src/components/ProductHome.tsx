@@ -14,6 +14,7 @@ import {
   FileCode2,
   Keyboard,
   Music2,
+  PawPrint,
   RefreshCw,
   ShieldCheck,
   SlidersHorizontal,
@@ -26,12 +27,14 @@ import { useState } from "react";
 
 import type { PersonalizationSettings } from "../types";
 import { PersonalizationPage } from "./pages/PersonalizationPage";
+import { BackgroundButton } from "./BackgroundButton";
+import { LiquidGlass } from "./LiquidGlass";
 
 interface ProductHomeProps {
   safetyState: "checking" | "ready" | "error";
   pianoPreviewEnabled: boolean;
   safetyError: string | null;
-  launching: "wl1" | "piano" | "gamebox" | "nfc" | "sticks3" | null;
+  launching: "wl1" | "piano" | "gamebox" | "nfc" | "sticks3" | "pet" | "knob" | "motor" | null;
   personalization: PersonalizationSettings;
   personalizationPersisted: boolean;
   onPersonalizationChange: (settings: PersonalizationSettings) => void;
@@ -41,6 +44,9 @@ interface ProductHomeProps {
   onOpenGameBox: () => void;
   onOpenNfc: () => void;
   onOpenStickS3: () => void;
+  onOpenPet: () => void;
+  onOpenKnob: () => void;
+  onOpenMotor: () => void;
 }
 
 export function ProductHome({
@@ -57,6 +63,9 @@ export function ProductHome({
   onOpenGameBox,
   onOpenNfc,
   onOpenStickS3,
+  onOpenPet,
+  onOpenKnob,
+  onOpenMotor,
 }: ProductHomeProps) {
   const [showPersonalization, setShowPersonalization] = useState(false);
   const safetyLabel = safetyState === "checking"
@@ -71,7 +80,7 @@ export function ProductHome({
       <div className="ambient ambient--two" />
       <div className="ambient ambient--three" />
 
-      <header className="product-hub__topbar glass-panel">
+      <LiquidGlass as="header" className="product-hub__topbar glass-panel">
         <div className="product-hub__brand">
           <span className="product-hub__brand-mark" aria-hidden="true">
             <Boxes size={24} strokeWidth={2.1} />
@@ -81,6 +90,7 @@ export function ProductHome({
           </span>
         </div>
         <div className="product-hub__actions">
+          <BackgroundButton />
           <div className="product-hub__status" role="status" aria-label="产品库状态">
             <span className={`local-status is-${safetyState}`}><i />{safetyLabel}</span>
           </div>
@@ -95,7 +105,7 @@ export function ProductHome({
             {showPersonalization ? "返回产品库" : "个性设置"}
           </button>
         </div>
-      </header>
+      </LiquidGlass>
 
       <main className="product-home" id="product-home-content">
         {showPersonalization ? (
@@ -130,11 +140,57 @@ export function ProductHome({
             <div>
               <h2 id="available-products-title">已接入产品</h2>
             </div>
-            <span>4 个设备工作台{pianoPreviewEnabled ? " · 1 个交互预览" : ""}</span>
+            <span>7 个设备工作台{pianoPreviewEnabled ? " · 1 个交互预览" : ""}</span>
           </div>
 
           <div className="product-catalog__layout">
-            <button
+            <LiquidGlass as="button" variant="panel" type="button" className={`product-card product-card--motor glass-card liquid-card is-${safetyState}${launching === "motor" ? " is-launching" : ""}`} disabled={safetyState !== "ready" || Boolean(launching)} onClick={onOpenMotor}>
+              <span className="product-card__visual" aria-hidden="true"><span className="product-card__model">FOC / G431</span>
+                <svg viewBox="0 0 520 300" aria-hidden="true" fill="none"><ellipse cx="260" cy="254" rx="126" ry="13" fill="#23585b" opacity=".13"/><circle cx="260" cy="148" r="94" fill="#204b50"/><circle cx="260" cy="148" r="77" stroke="#81aaa5" strokeWidth="14"/>{Array.from({length:12},(_,index)=><path key={index} d="M250 82q10-8 20 0l-4 22h-12Z" fill="#f0aa69" transform={`rotate(${index*30} 260 148)`}/>)}<circle cx="260" cy="148" r="36" fill="#d1ded7"/><circle cx="260" cy="148" r="15" fill="#34595b"/><path d="M351 149h56m-4-9 12 9-12 9" stroke="#427b76" strokeWidth="3"/></svg>
+              </span>
+              <span className="product-card__body"><span className="product-card__meta"><span className="product-available"><i/>USB-CAN FD</span></span><span className="product-card__title"><strong>G431 无刷电机</strong></span><span className="product-card__description">通过 gs_usb 监视电机、周期驱动、配置对象字典与 PDO 映射。</span><span className="product-card__features"><span><Activity size={15}/>实时反馈</span><span><SlidersHorizontal size={15}/>参数与校准</span></span><span className="product-card__action"><strong>进入电机驱动台</strong><ArrowRight size={21}/></span></span>
+            </LiquidGlass>
+            <LiquidGlass as="button" variant="panel" className={`product-card glass-card liquid-card is-${safetyState}${launching === "knob" ? " is-launching" : ""}`} type="button" disabled={safetyState !== "ready" || Boolean(launching)} onClick={onOpenKnob}>
+              <span className="product-card__visual" aria-hidden="true"><span className="product-card__model">ESP32-S3 · HAPTIC CONTROL</span>
+                <svg viewBox="0 0 520 300" aria-hidden="true"><ellipse cx="260" cy="259" rx="112" ry="15" fill="#264d4b" opacity=".12" /><circle cx="260" cy="150" r="112" fill="#d4e2df" stroke="#fff" strokeWidth="3" /><circle cx="260" cy="150" r="93" fill="#273e47" /><circle cx="260" cy="150" r="83" fill="none" stroke="#4c666e" /><path d="M260 74v18" stroke="#9ce8d4" strokeWidth="6" strokeLinecap="round" /><text x="260" y="169" textAnchor="middle" fill="#eef4f5" fontSize="46">12</text><text x="260" y="193" textAnchor="middle" fill="#a8c0cd" fontSize="10" letterSpacing="3">SMART KNOB</text></svg>
+              </span>
+              <span className="product-card__body"><span className="product-card__meta"><span className="product-available"><i />FOC 力反馈 · USB 配置与监测</span></span><span className="product-card__title"><strong>智能旋钮</strong></span><span className="product-card__description">档位、回中、参考预设与无摩擦保持由 ESP32 独立运行。读取设备模式、调整参数，断开后保持运行。</span><span className="product-card__footer"><span>22008 · MT6701 · DRV8316CT</span><ArrowRight size={18} /></span></span>
+            </LiquidGlass>
+            <LiquidGlass as="button" variant="panel"
+              className={`product-card product-card--pet glass-card liquid-card is-${safetyState}${launching === "pet" ? " is-launching" : ""}`}
+              type="button"
+              disabled={safetyState !== "ready" || Boolean(launching)}
+              aria-describedby={safetyState === "error" ? "product-safety-error" : undefined}
+              onClick={onOpenPet}
+            >
+              <span className="product-card__visual" aria-hidden="true">
+                <span className="product-card__model">ESP32-C3 · OLED WORKBENCH</span>
+                <svg viewBox="0 0 520 300" aria-hidden="true">
+                  <defs><linearGradient id="hubPetBody" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stopColor="#ede2f6" /><stop offset="1" stopColor="#c6afd9" /></linearGradient></defs>
+                  <ellipse cx="260" cy="260" rx="145" ry="15" fill="#806194" opacity=".1" />
+                  <g transform="rotate(-5 260 150)">
+                    <rect x="115" y="51" width="290" height="199" rx="35" fill="url(#hubPetBody)" stroke="#fff" strokeWidth="3" />
+                    <rect x="140" y="85" width="240" height="128" rx="14" fill="#26343d" />
+                    <rect x="149" y="94" width="222" height="110" rx="7" fill="#15242b" />
+                    <g fill="#d0f5df"><rect x="192" y="122" width="37" height="55" rx="17" /><rect x="292" y="122" width="37" height="55" rx="17" /></g>
+                    <g fill="#15242b"><rect x="200" y="128" width="9" height="10" rx="2" /><rect x="300" y="128" width="9" height="10" rx="2" /></g>
+                    <circle cx="374" cy="70" r="3" fill="#8ebda5" />
+                    <text x="141" y="73" fill="#a78abb" fontSize="8" fontFamily="monospace" letterSpacing="2">POCKET COMPANION</text>
+                    <text x="145" y="233" fill="#a68db9" fontSize="8" fontFamily="monospace">ESP32-C3</text>
+                    <g fill="#b29ac4"><circle cx="348" cy="229" r="3" /><circle cx="359" cy="229" r="3" /><circle cx="370" cy="229" r="3" /></g>
+                  </g>
+                  <path d="M95 72h10m-5-5v10M424 197h12m-6-6v12" stroke="#bea5d0" strokeWidth="2" strokeLinecap="round" />
+                </svg>
+              </span>
+              <span className="product-card__body">
+                <span className="product-card__meta"><span className="product-available"><i />OLED 桌宠 · Wi-Fi 电脑监控</span></span>
+                <span className="product-card__title"><strong>ESP32-C3 桌宠与监控</strong></span>
+                <span className="product-card__description">编辑像素动作、预览表情，或通过 Wi-Fi 把电脑 CPU、内存与 GPU 状态实时显示到 OLED。</span>
+                <span className="product-card__features"><span><PawPrint size={15} />4 种小伙伴</span><span><Wifi size={15} />无线监控</span><span><Cable size={15} />USB 上传</span></span>
+                <span className="product-card__action"><strong>{launching === "pet" ? "正在打开工作台…" : safetyState === "checking" ? "正在准备设备会话…" : safetyState === "error" ? "等待安全检查通过" : "进入 ESP32-C3 工作台"}</strong><ArrowRight size={21} /></span>
+              </span>
+            </LiquidGlass>
+            <LiquidGlass as="button" variant="panel"
               className={`product-card product-card--sticks3 glass-card liquid-card is-${safetyState}${launching === "sticks3" ? " is-launching" : ""}`}
               type="button"
               disabled={safetyState !== "ready" || Boolean(launching)}
@@ -165,8 +221,8 @@ export function ProductHome({
                 <span className="product-card__features"><span><Wifi size={15} />Wi-Fi 配网</span><span><Bluetooth size={15} />蓝牙连接</span><span><Cpu size={15} />SWD / JTAG</span></span>
                 <span className="product-card__action"><strong>{launching === "sticks3" ? "正在打开工作台…" : safetyState === "checking" ? "正在准备设备会话…" : safetyState === "error" ? "等待安全检查通过" : "进入 StickS3 工作台"}</strong><ArrowRight size={21} /></span>
               </span>
-            </button>
-            <button
+            </LiquidGlass>
+            <LiquidGlass as="button" variant="panel"
               className={`product-card product-card--gamebox glass-card liquid-card is-${safetyState}${launching === "gamebox" ? " is-launching" : ""}`}
               type="button"
               disabled={safetyState !== "ready" || Boolean(launching)}
@@ -214,8 +270,8 @@ export function ProductHome({
                   <ArrowRight size={21} />
                 </span>
               </span>
-            </button>
-            <button
+            </LiquidGlass>
+            <LiquidGlass as="button" variant="panel"
               className={`product-card product-card--nfc glass-card liquid-card is-${safetyState}${launching === "nfc" ? " is-launching" : ""}`}
               type="button"
               disabled={safetyState !== "ready" || Boolean(launching)}
@@ -312,8 +368,8 @@ export function ProductHome({
                   {safetyState === "ready" ? <ArrowRight size={21} /> : <ShieldCheck size={20} />}
                 </span>
               </span>
-            </button>
-            <button
+            </LiquidGlass>
+            <LiquidGlass as="button" variant="panel"
               className={`product-card glass-card liquid-card is-${safetyState}${launching === "wl1" ? " is-launching" : ""}`}
               type="button"
               disabled={safetyState !== "ready" || Boolean(launching)}
@@ -389,9 +445,9 @@ export function ProductHome({
                   {safetyState === "ready" ? <ArrowRight size={21} /> : <ShieldCheck size={20} />}
                 </span>
               </span>
-            </button>
+            </LiquidGlass>
 
-            <button
+            <LiquidGlass as="button" variant="panel"
               className={`product-card product-card--piano glass-card liquid-card is-${safetyState}${launching === "piano" ? " is-launching" : ""}`}
               type="button"
               disabled={!pianoPreviewEnabled || safetyState !== "ready" || Boolean(launching)}
@@ -469,7 +525,7 @@ export function ProductHome({
                   {pianoPreviewEnabled && safetyState === "ready" ? <ArrowRight size={21} /> : <Cpu size={20} />}
                 </span>
               </span>
-            </button>
+            </LiquidGlass>
           </div>
         </section>
         </>}
