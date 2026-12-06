@@ -348,6 +348,7 @@ impl Monitor {
             Waker::new(poll.registry(), STOP_READY)
                 .map_err(|error| format!("无法创建监控停止信号：{error}"))?,
         );
+        let system = System::new().map_err(|error| format!("无法初始化系统监控：{error}"))?;
         let mut worker = lock(&self.worker);
         self.stop_worker(&mut worker)?;
         let session = new_session();
@@ -369,8 +370,12 @@ impl Monitor {
         let driver = Arc::clone(&self.nvml);
         let thread = match thread::Builder::new()
             .name("pc-monitor".into())
-            .spawn(move || run_worker(poll, socket, config, session, shared, driver, stopped))
-        {
+            .spawn(move || {
+                // A CPU/RAM-only sender must not initialize the GPU driver.
+                let gpu = config.gpu_enabled.then(|| nvml(&driver));
+                let sampler = Sampler::new(system, gpu, config.gpu_uuid.as_deref());
+                run_worker(poll, socket, config, session, shared, sampler, stopped)
+            }) {
             Ok(thread) => thread,
             Err(error) => {
                 let error = format!("无法启动电脑监控任务：{error}");
@@ -471,15 +476,14 @@ struct Sampler {
 }
 
 impl Sampler {
-    fn new(driver: Option<NvmlResult>, gpu_uuid: Option<&str>) -> Self {
-        let system = System::new();
+    fn new(system: System, driver: Option<NvmlResult>, gpu_uuid: Option<&str>) -> Self {
         #[cfg(not(target_os = "windows"))]
         let system = {
             let mut system = system;
             system.refresh_cpu_usage();
             system
         };
-        let host = bounded_text(&System::host_name().unwrap_or_else(|| "PC".into()), 63);
+        let host = bounded_text(&System::host_name().unwrap_or_else(|_| "PC".into()), 63);
         let host = if host.is_empty() { "PC".into() } else { host };
         let selection = driver
             .map(|driver| {
@@ -627,12 +631,9 @@ fn run_worker(
     config: MonitorConfig,
     session: String,
     shared: Arc<Mutex<Shared>>,
-    driver: NvmlCache,
+    mut sampler: Sampler,
     stopped: mpsc::Receiver<()>,
 ) {
-    // A CPU/RAM-only sender must not load or initialize the GPU driver library.
-    let gpu_driver = config.gpu_enabled.then(|| nvml(&driver));
-    let mut sampler = Sampler::new(gpu_driver, config.gpu_uuid.as_deref());
     let interval = Duration::from_millis(config.interval_ms);
     let mut next_sample = Instant::now();
     let mut sequence = 0_u32;
@@ -803,7 +804,11 @@ mod tests {
 
     #[test]
     fn missing_gpu_keeps_memory_and_wire_contract() {
-        let mut sampler = Sampler::new(Some(Err("No NVIDIA driver".into())), None);
+        let mut sampler = Sampler::new(
+            System::new().unwrap(),
+            Some(Err("No NVIDIA driver".into())),
+            None,
+        );
         let (sample, warning) = sampler.sample(&new_session(), 1);
         assert_eq!(
             sample.cpu_pct, None,
