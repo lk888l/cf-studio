@@ -169,7 +169,7 @@ Mock 数据应可复现，测试中避免依赖真实时间和随机数。模拟
 
 前端产物位于 `dist/`，Tauri 产物位于 `src-tauri/target/`，均不提交。Ubuntu 使用 `npm run bundle:linux`。在 Windows x64 上运行 `npm run bundle:windows`，即可在 `src-tauri/target/x86_64-pc-windows-msvc/release/bundle/` 下找到 `msi/*.msi`、`nsis/*-setup.exe` 和 `SHA256SUMS`。解压 CI 产物后，可在清单所在目录使用 Git Bash 的 `sha256sum -c SHA256SUMS` 核对两个安装包。
 
-CI 在前端和 Rust 质量检查通过后，分别在 Ubuntu 和 Windows 构建并上传未签名安装包，产物保留三天。版本同步、安装测试、签名、公证、校验和、SBOM 与实机发布门禁统一遵循[发布规范](release.md)，残余风险见[安全审计](security-audit.md)。
+CI 在前端和 Rust 质量检查通过后，分别在 Ubuntu 和 Windows 构建并上传未签名安装包，产物保留三天。Windows 任务通过 7-Zip 从 MSI 和 NSIS 包中提取 `wl1-studio.exe` 并检查其 x64 架构。版本同步、安装测试、签名、公证、校验和、SBOM 与实机发布门禁统一遵循[发布规范](release.md)，残余风险见[安全审计](security-audit.md)。
 
 ## 常见问题
 
