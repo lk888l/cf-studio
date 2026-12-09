@@ -8,7 +8,7 @@ use crate::desktop::{self, bridge, DesktopSnapshot, DesktopState};
 #[derive(Default)]
 pub struct PcMonitorState(pub Monitor, std::sync::Mutex<()>);
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct PcMonitorSnapshot {
     #[serde(flatten)]

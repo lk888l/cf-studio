@@ -1,12 +1,37 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import v22 from "./__fixtures__/knob-v22-status.json";
-import { knobConfigurePayload, parseKnobTelemetry, type KnobCalibrationOptions, type KnobConfig, type KnobOp, type KnobTelemetry } from "./knob";
-import { KnobWorkflow, selectKnobPort, type KnobWorkflowGateway } from "./knob-workflow";
+import { knobEditableConfig, knobReferenceChanged, type KnobCalibrationOptions, type KnobConfig, type KnobOp, type KnobReferenceModes, type KnobTelemetry } from "./knob";
+import { KnobWorkflow, sameKnobValue, selectKnobPort, type KnobWorkflowGateway } from "./knob-workflow";
 
 function deferred() { let resolve!: () => void; const promise = new Promise<void>(done => { resolve = done; }); return { promise, resolve }; }
+
+function normalizedV22(): KnobTelemetry {
+  const sample = structuredClone(v22) as KnobTelemetry;
+  // Mirrors Rust smartknob-core::parse_knob_telemetry float32 sense_gain normalization.
+  sample.config.sense_gain = 0.15;
+  return sample;
+}
+
+function mockWireDiff(config: KnobConfig, sample: KnobTelemetry): KnobConfig {
+  const wire = knobEditableConfig(config);
+  if (wire.frictionless && sameKnobValue(wire.frictionless, sample.config.frictionless)) delete wire.frictionless;
+  if (wire.reference_modes && sample.config.reference_modes) {
+    if (!knobReferenceChanged(wire, sample.config)) {
+      delete wire.reference_modes;
+    } else {
+      const changed: KnobReferenceModes = {};
+      for (const [id, entry] of Object.entries(wire.reference_modes)) {
+        if (!sameKnobValue(entry, sample.config.reference_modes[id])) changed[id] = structuredClone(entry);
+      }
+      wire.reference_modes = changed;
+    }
+  }
+  return wire;
+}
+
 class Device implements KnobWorkflowGateway {
   connected = false;
-  sample: KnobTelemetry = { ...parseKnobTelemetry(v22), live_haptics_config: true, state: "idle", fault: "none", adc_sample_valid: true, encoder_age_us: 100, sampling_restart_required: false };
+  sample: KnobTelemetry = { ...normalizedV22(), live_haptics_config: true, state: "idle", fault: "none", adc_sample_valid: true, encoder_age_us: 100, sampling_restart_required: false };
   calls: { op: string; config?: KnobConfig; options?: KnobCalibrationOptions }[] = [];
   gate?: ReturnType<typeof deferred>;
   rejected = "";
@@ -24,7 +49,7 @@ class Device implements KnobWorkflowGateway {
     return structuredClone(this.sample);
   }
   async request(op: KnobOp, config?: KnobConfig): Promise<KnobTelemetry> {
-    const wire = config ? knobConfigurePayload(config, this.sample) : undefined;
+    const wire = config ? mockWireDiff(config, this.sample) : undefined;
     this.calls.push({ op, config: wire });
     if (this.transportFailure === op) { this.connected = false; throw new Error("USB timeout"); }
     if (this.rejected === op) return { ...structuredClone(this.sample), ok: false, error: `${op}_failed` };
@@ -45,6 +70,7 @@ class Device implements KnobWorkflowGateway {
   }
   writes() { return this.calls.filter(call => call.op !== "status"); }
 }
+
 describe("SmartKnob live workflow", () => {
   let device: Device, workflow: KnobWorkflow;
   beforeEach(() => { vi.useFakeTimers(); device = new Device(); workflow = new KnobWorkflow(device); });
@@ -107,10 +133,10 @@ describe("SmartKnob live workflow", () => {
     expect(workflow.snapshot().electrical.current_kp).toBe(9);
   });
   it("pauses on external configuration changes without overwriting either device or input", async () => {
-    await active(); tune(32); device.sample.config.current_limit = .3; await workflow.poll(); await vi.advanceTimersByTimeAsync(200);
+    await active(); tune(32); device.sample.config.current_limit = 0.3; await workflow.poll(); await vi.advanceTimersByTimeAsync(200);
     expect(workflow.snapshot().conflict).toBe(true); expect(device.writes()).toHaveLength(0);
     expect(workflow.snapshot().editor.draft.reference_modes!["12"]!.strength).toBe(32);
-    workflow.restore(); expect(workflow.snapshot().conflict).toBe(false); expect(workflow.snapshot().editor.draft.current_limit).toBe(.3);
+    workflow.restore(); expect(workflow.snapshot().conflict).toBe(false); expect(workflow.snapshot().editor.draft.current_limit).toBe(0.3);
   });
   it("keeps old firmware reference edits pending while still switching modes", async () => {
     await active(); device.sample.live_haptics_config = false; await workflow.poll();
@@ -146,10 +172,10 @@ describe("SmartKnob live workflow", () => {
     expect(device.writes().map(call => call.op)).toEqual(["configure", "configure", "enable"]);
   });
   it("calibrates within the current budget, saves once and then enables", async () => {
-    device.sample.calibration.valid = false; device.sample.config.current_limit = .1;
+    device.sample.calibration.valid = false; device.sample.config.current_limit = 0.1;
     await workflow.start("COM_TEST");
     expect(device.writes().map(call => call.op)).toEqual(["calibrate", "save", "enable"]);
-    expect(device.writes()[0]!.options).toEqual({ current: .1, max_current: .1, voltage: 3 });
+    expect(device.writes()[0]!.options).toEqual({ current: 0.1, max_current: 0.1, voltage: 3 });
     await workflow.stop(); await workflow.start("COM_TEST");
     expect(device.writes().filter(call => call.op === "save")).toHaveLength(1);
   });
@@ -180,11 +206,6 @@ describe("SmartKnob live workflow", () => {
     expect(device.writes()).toHaveLength(0); expect(workflow.snapshot().error).toContain("电气");
     await workflow.applyElectrical(); expect(device.sample.config.current_kp).toBe(2);
     await workflow.start("COM_TEST"); expect(device.writes().map(call => call.op)).toEqual(["configure", "enable"]);
-  });
-  it("validates advertised hot-update capability instead of guessing from version text", () => {
-    expect(parseKnobTelemetry({ ...v22, live_haptics_config: true }).live_haptics_config).toBe(true);
-    expect(parseKnobTelemetry(v22).live_haptics_config).toBeUndefined();
-    expect(() => parseKnobTelemetry({ ...v22, live_haptics_config: "true" })).toThrow("live_haptics_config");
   });
   it("restores only known fields of the selected mode and preserves device extensions", async () => {
     await active();

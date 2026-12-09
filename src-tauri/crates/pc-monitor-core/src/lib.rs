@@ -29,7 +29,7 @@ fn default_gpu_enabled() -> bool {
     true
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq, specta::Type)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MonitorConfig {
     pub target_ip: String,
@@ -38,6 +38,7 @@ pub struct MonitorConfig {
     #[serde(default)]
     pub gpu_uuid: Option<String>,
     #[serde(default = "default_interval_ms")]
+    #[specta(type = u32)]
     pub interval_ms: u64,
 }
 
@@ -69,20 +70,27 @@ impl MonitorConfig {
 }
 
 /// Frontend representation. The UDP representation deliberately uses snake case.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct MonitorSample {
     pub v: u8,
     pub session: String,
     pub seq: u32,
     pub host: String,
+    #[specta(type = Option<u32>)]
     pub cpu_pct: Option<f32>,
+    #[specta(type = u32)]
     pub ram_used: u64,
+    #[specta(type = u32)]
     pub ram_total: u64,
     pub gpu_name: String,
+    #[specta(type = Option<u32>)]
     pub gpu_pct: Option<f32>,
+    #[specta(type = Option<u32>)]
     pub vram_used: Option<u64>,
+    #[specta(type = Option<u32>)]
     pub vram_total: Option<u64>,
+    #[specta(type = Option<u32>)]
     pub gpu_temp_c: Option<f32>,
 }
 
@@ -126,7 +134,7 @@ impl MonitorSample {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct MonitorSnapshot {
     pub running: bool,
@@ -135,12 +143,16 @@ pub struct MonitorSnapshot {
     #[serde(default = "default_gpu_enabled")]
     pub gpu_enabled: bool,
     pub gpu_uuid: Option<String>,
+    #[specta(type = u32)]
     pub interval_ms: u64,
     pub sample: Option<MonitorSample>,
+    #[specta(type = Option<u32>)]
     pub ack_age_ms: Option<u64>,
     pub connected: bool,
     pub last_error: Option<String>,
+    #[specta(type = u32)]
     pub samples_sent: u64,
+    #[specta(type = u32)]
     pub bytes_sent: u64,
 }
 
@@ -163,13 +175,13 @@ impl Default for MonitorSnapshot {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, specta::Type)]
 pub struct GpuDevice {
     pub uuid: String,
     pub name: String,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, specta::Type)]
 pub struct GpuDevices {
     pub gpus: Vec<GpuDevice>,
     pub warning: Option<String>,

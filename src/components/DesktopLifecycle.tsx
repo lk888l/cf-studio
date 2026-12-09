@@ -1,7 +1,7 @@
-import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { AlertTriangle, LoaderCircle } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { commands } from "../bindings";
 import { cancelDesktopClose, completeDesktopClose, type DesktopCloseRequest } from "../lib/desktop-lifecycle";
 import { isTauriRuntime } from "../lib/device";
 
@@ -49,7 +49,7 @@ export function DesktopLifecycle() {
     }).then(async (stop) => {
       if (cancelled) { stop(); return; }
       unlisten = stop;
-      await invoke<void>("desktop_ui_ready");
+      await commands.desktopUiReady();
     }).catch((reason: unknown) => { if (!cancelled) setError(errorText(reason)); });
     return () => { cancelled = true; mounted.current = false; unlisten?.(); };
   }, [finish]);

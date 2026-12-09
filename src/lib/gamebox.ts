@@ -1,58 +1,36 @@
-import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { deviceGateway, isTauriRuntime } from "./device";
+import {
+  type ButtonAction,
+  type ButtonKey,
+  commands,
+  type GameBoxEvent_Serialize,
+  type GameBoxFrame,
+  type GameBoxSnapshot_Serialize,
+} from "../bindings";
 import type { SerialPortOption } from "../types";
+import { deviceGateway, isTauriRuntime } from "./device";
 
 export const GAMEBOX_KEYS = ["UP", "DOWN", "LEFT", "RIGHT", "JUMP", "FUNC", "ENTER", "BACK"] as const;
 export const GAMEBOX_ACTIONS = ["PRESSED", "RELEASED", "CLICK", "DOUBLE", "LONG", "REPEAT"] as const;
-export interface GameBoxButtonFrame {
-  type: "button";
-  uptimeMs: number;
-  key: typeof GAMEBOX_KEYS[number];
-  action: typeof GAMEBOX_ACTIONS[number];
-  heldMs: number;
-}
-export type GameBoxFrame = { type: "ready" } | GameBoxButtonFrame;
-export interface GameBoxSnapshot {
-  mode: "disconnected" | "serial" | "demo";
-  label: string;
-  sessionId?: number;
-  connectedAt?: number;
-  identified: boolean;
-  receivedLines: number;
-  lastActivity?: number;
+export type GameBoxButtonFrame = Extract<GameBoxFrame, { type: "button" }>;
+export type { ButtonAction, ButtonKey, GameBoxFrame };
+export interface GameBoxSnapshot extends Omit<GameBoxSnapshot_Serialize, "mode" | "droppedLines"> {
+  mode: GameBoxSnapshot_Serialize["mode"] | "demo";
   droppedLines?: number;
 }
 export type GameBoxEvent =
   | { type: "snapshot"; snapshot: GameBoxSnapshot }
   | { type: "line"; sessionId: number; timestamp: number; text: string; frame?: GameBoxFrame }
   | { type: "disconnected"; sessionId: number; timestamp: number; text: string };
-interface BackendEvent {
-  sessionId: number;
-  timestamp: number;
+type BackendEvent = Omit<GameBoxEvent_Serialize, "kind" | "receivedLines" | "droppedLines" | "identified"> & {
   kind: "line" | "disconnected";
-  text: string;
   receivedLines?: number;
   droppedLines?: number;
   identified?: boolean;
-}
+};
 const disconnected = (): GameBoxSnapshot => ({
   mode: "disconnected", label: "未连接", identified: false, receivedLines: 0, droppedLines: 0,
 });
-
-// Firmware source: firmware/src/tasks.rs. This is a TX log protocol,
-// not a command channel. Unknown lines remain visible without identifying a device.
-export function parseGameBoxLine(line: string): GameBoxFrame | undefined {
-  if (line === "GAMEBOX FW2 UART-TX-DMA READY") return { type: "ready" };
-  const match = /^BTN ([0-9]+) (UP|DOWN|LEFT|RIGHT|JUMP|FUNC|ENTER|BACK) (PRESSED|RELEASED|CLICK|DOUBLE|LONG|REPEAT) ([0-9]+)$/.exec(line);
-  if (!match || match[0] !== line) return undefined;
-  const uptimeMs = Number(match[1]);
-  const heldMs = Number(match[4]);
-  if (!Number.isSafeInteger(uptimeMs) || !Number.isSafeInteger(heldMs)
-    || uptimeMs > 0xffff_ffff || heldMs > 0xffff_ffff) return undefined;
-  return { type: "button", uptimeMs, key: match[2] as GameBoxButtonFrame["key"],
-    action: match[3] as GameBoxButtonFrame["action"], heldMs };
-}
 
 export class GameBoxGateway {
   private snapshot = disconnected();
@@ -107,7 +85,7 @@ export class GameBoxGateway {
       this.emit({ type: "disconnected", ...event });
       return;
     }
-    const frame = parseGameBoxLine(event.text);
+    const frame = event.frame;
     this.update({ ...this.snapshot,
       identified: this.snapshot.identified || event.identified === true || frame?.type === "ready",
       receivedLines: event.receivedLines === undefined ? this.snapshot.receivedLines + 1
@@ -124,9 +102,7 @@ export class GameBoxGateway {
   private async close(all = false): Promise<GameBoxSnapshot> {
     this.stopDemo();
     if (isTauriRuntime() && (all || this.snapshot.mode === "serial")) {
-      await invoke<GameBoxSnapshot>("gamebox_disconnect", {
-        expectedSessionId: all ? null : this.snapshot.sessionId,
-      });
+      await commands.gameboxDisconnect(all ? null : (this.snapshot.sessionId ?? null));
     }
     return this.update(disconnected());
   }
@@ -142,7 +118,7 @@ export class GameBoxGateway {
       await this.close();
       this.pending = [];
       try {
-        const snapshot = await invoke<GameBoxSnapshot>("gamebox_connect", { portName });
+        const snapshot = await commands.gameboxConnect(portName);
         this.update(snapshot);
         // Cumulative event counters prevent counting connect-time lines twice.
         const pending = this.pending;
@@ -163,14 +139,18 @@ export class GameBoxGateway {
       const sessionId = -(++this.demoSequence);
       this.update({ mode: "demo", label: "GameBox 演示 · 无硬件", sessionId,
         connectedAt: started, identified: false, receivedLines: 0, droppedLines: 0 });
-      this.accept({ sessionId, timestamp: started, kind: "line", text: "GAMEBOX FW2 UART-TX-DMA READY" });
+      this.accept({ sessionId, timestamp: started, kind: "line", text: "GAMEBOX FW2 UART-TX-DMA READY", frame: { type: "ready" } });
       let tick = 0;
       this.demoTimer = setInterval(() => {
         const timestamp = Date.now();
-        const key = GAMEBOX_KEYS[Math.floor(tick / 2) % GAMEBOX_KEYS.length];
+        const key = GAMEBOX_KEYS[Math.floor(tick / 2) % GAMEBOX_KEYS.length]!;
         const pressed = tick++ % 2 === 0;
+        const uptimeMs = timestamp - started;
+        const action = pressed ? "PRESSED" : "RELEASED";
+        const heldMs = pressed ? 0 : 700;
         this.accept({ sessionId, timestamp, kind: "line",
-          text: `BTN ${timestamp - started} ${key} ${pressed ? "PRESSED" : "RELEASED"} ${pressed ? 0 : 700}` });
+          text: `BTN ${uptimeMs} ${key} ${action} ${heldMs}`,
+          frame: { type: "button", uptimeMs, key, action, heldMs } });
       }, 700);
       return this.connection;
     });

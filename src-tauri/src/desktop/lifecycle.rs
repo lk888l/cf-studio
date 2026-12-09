@@ -1,11 +1,13 @@
 use std::sync::atomic::Ordering;
 
 use serde::{Deserialize, Serialize};
+use specta::Type;
 use tauri::{AppHandle, Emitter, Manager};
 
 use super::{bridge, lock, DesktopState};
+use crate::bindings::JsU64;
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, Type)]
 #[serde(rename_all = "lowercase")]
 pub enum CloseAction {
     Close,
@@ -144,7 +146,8 @@ pub fn desktop_ui_ready(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub async fn desktop_complete_close(app: AppHandle, id: u64) -> Result<(), String> {
+pub async fn desktop_complete_close(app: AppHandle, id: JsU64) -> Result<(), String> {
+    let id = id.0;
     let action = lock(&app.state::<DesktopState>().close).begin(id)?;
     let result = complete(app.clone(), action).await;
     lock(&app.state::<DesktopState>().close).finish(id, result.is_ok());
@@ -199,8 +202,8 @@ async fn complete(app: AppHandle, action: CloseAction) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn desktop_cancel_close(app: AppHandle, id: u64) -> Result<(), String> {
-    lock(&app.state::<DesktopState>().close).cancel(id)
+pub fn desktop_cancel_close(app: AppHandle, id: JsU64) -> Result<(), String> {
+    lock(&app.state::<DesktopState>().close).cancel(id.0)
 }
 
 #[cfg(test)]

@@ -2,12 +2,33 @@
 //! session because the firmware console includes echo, prompts and boot logs.
 
 use std::io::{ErrorKind, Read, Write};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use serialport::{ClearBuffer, DataBits, FlowControl, Parity, SerialPort, StopBits};
+use specta::Type;
+use tauri::ipc::Channel;
+use tauri::{AppHandle, Manager};
+
+use crate::bindings::{JsJson, JsU64};
+use crate::deskpet_model::{
+    encode_pet_package, make_pet_preset, pet_crc32, pet_frame_hex, validate_pet_project_value,
+    PetProject,
+};
+
+pub const PET_UPLOAD_CANCELLED: &str = "桌宠操作已取消。";
+
+#[derive(Debug, Clone, Copy, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PetUploadProgress {
+    #[specta(type = specta_typescript::Number)]
+    pub sent: usize,
+    #[specta(type = specta_typescript::Number)]
+    pub total: usize,
+    pub committing: bool,
+}
 
 const MAX_PACK_BYTES: usize = 6_208;
 const MAX_LINE_BYTES: usize = 1_024;
@@ -15,10 +36,11 @@ const COMMAND_TIMEOUT: Duration = Duration::from_secs(2);
 const COMMIT_TIMEOUT: Duration = Duration::from_secs(5);
 static NEXT_SESSION: AtomicU64 = AtomicU64::new(1);
 
-#[derive(Clone, Default, Serialize)]
+#[derive(Clone, Default, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct PetSnapshot {
     pub connected: bool,
+    #[specta(type = Option<specta_typescript::Number>)]
     pub session_id: Option<u64>,
     pub port_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -230,6 +252,7 @@ struct Session {
 #[derive(Default)]
 pub struct PetState {
     session: Mutex<Option<Session>>,
+    upload_cancel: AtomicBool,
 }
 
 impl PetState {
@@ -316,6 +339,170 @@ impl PetState {
             }
         }
     }
+}
+
+#[derive(Debug)]
+enum UploadFailure {
+    Cancelled,
+    Protocol(String),
+    Transport(String),
+}
+
+fn upload_to_console<T: Read + Write + ?Sized>(
+    port: &mut T,
+    framer: &mut LineFramer,
+    project: &PetProject,
+    cancelled: &AtomicBool,
+    mut on_progress: impl FnMut(PetUploadProgress),
+) -> Result<(), UploadFailure> {
+    let bytes = encode_pet_package(project).map_err(UploadFailure::Protocol)?;
+    let total = bytes.len();
+    let crc = pet_crc32(&bytes);
+    let mut begun = false;
+
+    let run_cmd =
+        |port: &mut T, framer: &mut LineFramer, cmd: &str| -> Result<String, UploadFailure> {
+            let validated = validate_command(cmd).map_err(UploadFailure::Protocol)?;
+            match exchange(port, framer, &validated) {
+                Ok(Reply::Ok(reply)) => Ok(reply),
+                Ok(Reply::Error(reply)) => Err(UploadFailure::Protocol(reply)),
+                Err(error) => Err(UploadFailure::Transport(error)),
+            }
+        };
+
+    let outcome: Result<(), UploadFailure> = (|| {
+        if cancelled.load(Ordering::Acquire) {
+            return Err(UploadFailure::Cancelled);
+        }
+        let begin = run_cmd(port, framer, &format!("pet begin {total} {crc}"))?;
+        begun = true;
+        if begin != format!("pet_ok begin bytes={total}") {
+            return Err(UploadFailure::Protocol(
+                "设备确认的宠物包大小不一致，已取消上传。".into(),
+            ));
+        }
+        on_progress(PetUploadProgress {
+            sent: 0,
+            total,
+            committing: false,
+        });
+        for (index, chunk) in bytes.chunks(64).enumerate() {
+            if cancelled.load(Ordering::Acquire) {
+                return Err(UploadFailure::Cancelled);
+            }
+            let offset = index * 64;
+            let reply = run_cmd(
+                port,
+                framer,
+                &format!("pet chunk {offset} {}", pet_frame_hex(chunk)),
+            )?;
+            let next = offset + chunk.len();
+            if reply != format!("pet_ok chunk next={next}") {
+                return Err(UploadFailure::Protocol(
+                    "设备确认的像素偏移不一致，已取消上传。".into(),
+                ));
+            }
+            on_progress(PetUploadProgress {
+                sent: next,
+                total,
+                committing: false,
+            });
+        }
+        if cancelled.load(Ordering::Acquire) {
+            return Err(UploadFailure::Cancelled);
+        }
+        on_progress(PetUploadProgress {
+            sent: total,
+            total,
+            committing: true,
+        });
+        let committed = run_cmd(port, framer, "pet commit")?;
+        if committed.to_ascii_lowercase() != format!("pet_ok commit bytes={total} crc={crc}") {
+            return Err(UploadFailure::Protocol(
+                "设备保存回执的大小或校验和不一致，请重新连接并核对设备。".into(),
+            ));
+        }
+        begun = false;
+        let _ = run_cmd(port, framer, "pet open 4")?;
+        Ok(())
+    })();
+
+    if outcome.is_err() && begun {
+        let _ = run_cmd(port, framer, "pet abort");
+    }
+    outcome
+}
+
+impl PetState {
+    pub fn cancel_upload(&self) {
+        self.upload_cancel.store(true, Ordering::Release);
+    }
+
+    pub fn upload(
+        &self,
+        expected: u64,
+        project: &PetProject,
+        on_progress: impl FnMut(PetUploadProgress),
+    ) -> Result<(), String> {
+        self.upload_cancel.store(false, Ordering::Release);
+        let mut guard = self.session.lock().map_err(|_| "桌宠会话锁已损坏")?;
+        let session = guard
+            .as_mut()
+            .filter(|session| session.snapshot.session_id == Some(expected))
+            .ok_or("桌宠会话已过期，请重新连接")?;
+        match upload_to_console(
+            &mut *session.port,
+            &mut session.framer,
+            project,
+            &self.upload_cancel,
+            on_progress,
+        ) {
+            Ok(()) => Ok(()),
+            Err(UploadFailure::Cancelled) => Err(PET_UPLOAD_CANCELLED.into()),
+            Err(UploadFailure::Protocol(error)) => Err(error),
+            Err(UploadFailure::Transport(error)) => {
+                *guard = None;
+                Err(error)
+            }
+        }
+    }
+}
+
+#[tauri::command]
+pub fn pet_preset(style: u8) -> Result<PetProject, String> {
+    make_pet_preset(style)
+}
+
+#[tauri::command]
+pub fn pet_validate_project(project: JsJson) -> Result<PetProject, String> {
+    validate_pet_project_value(&project.0)
+}
+
+#[tauri::command]
+pub fn pet_encode_package(project: PetProject) -> Result<Vec<u8>, String> {
+    encode_pet_package(&project)
+}
+
+#[tauri::command]
+pub fn pet_cancel_upload(app: AppHandle) {
+    app.state::<PetState>().cancel_upload();
+}
+
+#[tauri::command]
+pub async fn pet_upload(
+    app: AppHandle,
+    expected_session_id: JsU64,
+    project: PetProject,
+    progress: Channel<PetUploadProgress>,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<PetState>()
+            .upload(expected_session_id.0, &project, |update| {
+                let _ = progress.send(update);
+            })
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[cfg(test)]
@@ -593,5 +780,200 @@ mod tests {
             .command(999, "pet status")
             .unwrap_err()
             .contains("会话已过期"));
+    }
+    struct ScriptedConsole {
+        written_lines: Vec<String>,
+        pending_line: Vec<u8>,
+        reply_buf: VecDeque<u8>,
+        responder: Box<dyn FnMut(&str) -> String>,
+    }
+
+    impl ScriptedConsole {
+        fn new(responder: impl FnMut(&str) -> String + 'static) -> Self {
+            Self {
+                written_lines: Vec::new(),
+                pending_line: Vec::new(),
+                reply_buf: VecDeque::new(),
+                responder: Box::new(responder),
+            }
+        }
+    }
+
+    impl Write for ScriptedConsole {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            for &b in bytes {
+                if b == b'\n' {
+                    let line = String::from_utf8(std::mem::take(&mut self.pending_line)).unwrap();
+                    let reply = (self.responder)(&line);
+                    self.written_lines.push(line);
+                    self.reply_buf.extend(reply.as_bytes());
+                    self.reply_buf.push_back(b'\n');
+                } else {
+                    self.pending_line.push(b);
+                }
+            }
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            panic!("must not tcdrain")
+        }
+    }
+
+    impl Read for ScriptedConsole {
+        fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+            let mut count = 0;
+            while count < out.len() {
+                let Some(b) = self.reply_buf.pop_front() else {
+                    break;
+                };
+                out[count] = b;
+                count += 1;
+            }
+            Ok(count)
+        }
+    }
+
+    #[test]
+    fn upload_streams_64_byte_chunks_verifies_commit_and_opens_custom() {
+        let project = crate::deskpet_model::new_pet_project();
+        let bytes = encode_pet_package(&project).unwrap();
+        let crc = pet_crc32(&bytes);
+        let crc_clone = crc.clone();
+        let mut console = ScriptedConsole::new(move |cmd| {
+            let fields: Vec<_> = cmd.split(' ').collect();
+            match fields.get(1).copied() {
+                Some("begin") => format!("pet_ok begin bytes={}", fields[2]),
+                Some("chunk") => {
+                    let offset: usize = fields[2].parse().unwrap();
+                    format!("pet_ok chunk next={}", offset + fields[3].len() / 2)
+                }
+                Some("commit") => format!("pet_ok commit bytes={} crc={crc_clone}", bytes.len()),
+                Some(verb) => format!("pet_ok {verb}"),
+                None => "pet_error empty".into(),
+            }
+        });
+        let cancel = AtomicBool::new(false);
+        let mut updates = Vec::new();
+        upload_to_console(
+            &mut console,
+            &mut LineFramer::default(),
+            &project,
+            &cancel,
+            |p| {
+                updates.push(p);
+            },
+        )
+        .unwrap();
+        assert_eq!(console.written_lines[0], format!("pet begin 320 {crc}"));
+        let chunks: Vec<_> = console
+            .written_lines
+            .iter()
+            .filter(|l| l.starts_with("pet chunk "))
+            .collect();
+        assert_eq!(chunks.len(), 5);
+        assert_eq!(
+            &console.written_lines[console.written_lines.len() - 2..],
+            &["pet commit", "pet open 4"]
+        );
+        assert_eq!(updates.last().unwrap().sent, 320);
+        assert!(updates.last().unwrap().committing);
+    }
+
+    #[test]
+    fn upload_aborts_on_chunk_error_bad_offset_bad_crc_and_cancel() {
+        let project = crate::deskpet_model::new_pet_project();
+
+        let mut console = ScriptedConsole::new(|cmd| {
+            if cmd.starts_with("pet chunk ") {
+                "pet_error chunk offset".into()
+            } else if cmd.starts_with("pet begin ") {
+                "pet_ok begin bytes=320".into()
+            } else {
+                format!("pet_ok {}", cmd.split(' ').nth(1).unwrap_or(""))
+            }
+        });
+        let err = upload_to_console(
+            &mut console,
+            &mut LineFramer::default(),
+            &project,
+            &AtomicBool::new(false),
+            |_| {},
+        );
+        assert!(matches!(err, Err(UploadFailure::Protocol(msg)) if msg.contains("offset")));
+        assert_eq!(console.written_lines.last().unwrap(), "pet abort");
+        assert!(!console.written_lines.iter().any(|l| l == "pet commit"));
+
+        let mut bad_offset = ScriptedConsole::new(|cmd| {
+            if cmd.starts_with("pet chunk ") {
+                "pet_ok chunk next=999".into()
+            } else if cmd.starts_with("pet begin ") {
+                "pet_ok begin bytes=320".into()
+            } else {
+                format!("pet_ok {}", cmd.split(' ').nth(1).unwrap_or(""))
+            }
+        });
+        let err = upload_to_console(
+            &mut bad_offset,
+            &mut LineFramer::default(),
+            &project,
+            &AtomicBool::new(false),
+            |_| {},
+        );
+        assert!(matches!(err, Err(UploadFailure::Protocol(msg)) if msg.contains("偏移")));
+        assert_eq!(bad_offset.written_lines.last().unwrap(), "pet abort");
+
+        let mut bad_crc = ScriptedConsole::new(|cmd| {
+            let fields: Vec<_> = cmd.split(' ').collect();
+            match fields.get(1).copied() {
+                Some("begin") => "pet_ok begin bytes=320".into(),
+                Some("chunk") => {
+                    let offset: usize = fields[2].parse().unwrap();
+                    format!("pet_ok chunk next={}", offset + fields[3].len() / 2)
+                }
+                Some("commit") => "pet_ok commit bytes=320 crc=ffffffff".into(),
+                Some(v) => format!("pet_ok {v}"),
+                None => "pet_error".into(),
+            }
+        });
+        let err = upload_to_console(
+            &mut bad_crc,
+            &mut LineFramer::default(),
+            &project,
+            &AtomicBool::new(false),
+            |_| {},
+        );
+        assert!(matches!(err, Err(UploadFailure::Protocol(msg)) if msg.contains("校验和")));
+        assert!(!bad_crc.written_lines.iter().any(|l| l == "pet open 4"));
+
+        let cancel = AtomicBool::new(false);
+        let mut cancel_console = ScriptedConsole::new(|cmd| {
+            let fields: Vec<_> = cmd.split(' ').collect();
+            match fields.get(1).copied() {
+                Some("begin") => "pet_ok begin bytes=320".into(),
+                Some("chunk") => {
+                    let offset: usize = fields[2].parse().unwrap();
+                    format!("pet_ok chunk next={}", offset + fields[3].len() / 2)
+                }
+                Some(v) => format!("pet_ok {v}"),
+                None => "pet_error".into(),
+            }
+        });
+        let err = upload_to_console(
+            &mut cancel_console,
+            &mut LineFramer::default(),
+            &project,
+            &cancel,
+            |p| {
+                if p.sent > 0 {
+                    cancel.store(true, Ordering::Release);
+                }
+            },
+        );
+        assert!(matches!(err, Err(UploadFailure::Cancelled)));
+        assert_eq!(cancel_console.written_lines.last().unwrap(), "pet abort");
+        assert!(!cancel_console
+            .written_lines
+            .iter()
+            .any(|l| l == "pet commit"));
     }
 }

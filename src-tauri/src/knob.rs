@@ -1,9 +1,16 @@
 //! Versioned SmartKnob USB configuration and observation session.
 //! The ESP32 owns its motor loop. Connecting only reads status; detaching,
 //! dropping a session, or losing transport never sends a motor command.
+use crate::bindings::JsU64;
 use serde::Serialize;
 use serde_json::{json, Value};
 use serialport::SerialPort;
+use smartknob_core::{
+    knob_configure_payload, knob_error_message, parse_knob_telemetry, validate_calibration_options,
+    validate_knob_request_size, KnobCalibrationOptions, KnobConfig, KnobReferenceModes,
+    KnobSimpleOp, KnobTelemetry, ParsedKnobTelemetry,
+};
+use specta::Type;
 use std::io::{ErrorKind, Read, Write};
 use std::sync::{
     atomic::{AtomicU64, Ordering},
@@ -21,10 +28,11 @@ const MAX_LINE: usize = 32768;
 trait KnobTransport: Read + Write + Send {}
 impl<T: Read + Write + Send> KnobTransport for T {}
 
-#[derive(Clone, Default, Serialize)]
+#[derive(Clone, Default, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct KnobSnapshot {
     pub connected: bool,
+    #[specta(type = Option<specta_typescript::Number>)]
     pub session_id: Option<u64>,
     pub port_name: Option<String>,
 }
@@ -38,6 +46,7 @@ struct Session {
     id: u64,
     sequence: u32,
     port_name: String,
+    last_parsed: Option<ParsedKnobTelemetry>,
 }
 fn valid_request(request: &Value) -> bool {
     request.is_object()
@@ -119,7 +128,10 @@ impl Session {
             match self.exchange(json!({"op": "status"})) {
                 Ok(reply) => {
                     if reply["ok"] != true {
-                        return Err(format!("旋钮未就绪：{}", reply["error"].as_str().unwrap_or("未知错误")));
+                        return Err(format!(
+                            "旋钮未就绪：{}",
+                            reply["error"].as_str().unwrap_or("未知错误")
+                        ));
                     }
                     return Ok(());
                 }
@@ -127,7 +139,7 @@ impl Session {
                     std::thread::sleep(Duration::from_millis(60));
                 }
                 Err(RequestError::Timeout) => return Err(
-                    "串口已打开，但未收到 SmartKnob 协议 v1 回复。原生 USB 口需要 USB 调参固件；旧版 COM 固件请连接 COM 口。".into()
+                    "串口已打开，但未收到 SmartKnob 协议 v1 回复。原生 USB 口需要 USB 调参固件；旧版 COM 固件请连接 COM 口.".replace('.', "。"),
                 ),
                 Err(RequestError::Transport(message)) => return Err(message),
             }
@@ -209,6 +221,7 @@ impl KnobState {
             id: NEXT_SESSION.fetch_add(1, Ordering::Relaxed),
             sequence: 0,
             port_name: name.into(),
+            last_parsed: None,
         };
         self.establish(session)
     }
@@ -229,6 +242,7 @@ impl KnobState {
         lock.take();
         Ok(())
     }
+    #[cfg(test)]
     fn request(&self, id: u64, request: Value) -> Result<Value, String> {
         if !valid_request(&request) {
             return Err("无效的旋钮请求".into());
@@ -243,6 +257,130 @@ impl KnobState {
             lock.take();
         }
         result
+    }
+    fn exchange_parsed(&self, id: u64, request: Value) -> Result<KnobTelemetry, String> {
+        validate_knob_request_size(&request)?;
+        if !valid_request(&request) {
+            return Err("无效的旋钮请求".into());
+        }
+        let mut lock = self.0.lock().map_err(|_| "旋钮会话锁已损坏")?;
+        let session = lock
+            .as_mut()
+            .filter(|s| s.id == id)
+            .ok_or("旋钮会话已失效")?;
+        let parsed = session.request(request).and_then(parse_knob_telemetry);
+        match parsed {
+            Ok(sample) => {
+                let telemetry = sample.telemetry.clone();
+                session.last_parsed = Some(sample);
+                Ok(telemetry)
+            }
+            Err(error) => {
+                lock.take();
+                Err(error)
+            }
+        }
+    }
+    pub fn status(&self, id: u64) -> Result<KnobTelemetry, String> {
+        self.exchange_parsed(id, json!({ "op": "status" }))
+    }
+    pub fn command(&self, id: u64, op: KnobSimpleOp) -> Result<KnobTelemetry, String> {
+        if matches!(op, KnobSimpleOp::WheelEnable | KnobSimpleOp::WheelDisable) {
+            let lock = self.0.lock().map_err(|_| "旋钮会话锁已损坏")?;
+            let session = lock
+                .as_ref()
+                .filter(|s| s.id == id)
+                .ok_or("旋钮会话已失效")?;
+            let supported = session
+                .last_parsed
+                .as_ref()
+                .and_then(|p| p.telemetry.usb_wheel.as_ref())
+                .is_some_and(|w| w.supported);
+            if !supported {
+                return Err("当前固件不支持 USB 滚轮，请升级固件后重连".into());
+            }
+        }
+        self.exchange_parsed(id, json!({ "op": op.as_str() }))
+    }
+    pub fn configure(&self, id: u64, config: KnobConfig) -> Result<KnobTelemetry, String> {
+        let mut lock = self.0.lock().map_err(|_| "旋钮会话锁已损坏")?;
+        let session = lock
+            .as_mut()
+            .filter(|s| s.id == id)
+            .ok_or("旋钮会话已失效")?;
+        let Some(last) = session.last_parsed.as_ref() else {
+            return Err("请先读取设备状态，再修改旋钮参数".into());
+        };
+        let payload = knob_configure_payload(&config, &last.telemetry, &last.wire_config)?;
+        let request = json!({ "op": "configure", "config": payload });
+        validate_knob_request_size(&request)?;
+        if !valid_request(&request) {
+            return Err("无效的旋钮请求".into());
+        }
+        let parsed = session.request(request).and_then(parse_knob_telemetry);
+        match parsed {
+            Ok(sample) => {
+                let telemetry = sample.telemetry.clone();
+                session.last_parsed = Some(sample);
+                Ok(telemetry)
+            }
+            Err(error) => {
+                lock.take();
+                Err(error)
+            }
+        }
+    }
+    pub fn calibrate(
+        &self,
+        id: u64,
+        options: Option<KnobCalibrationOptions>,
+    ) -> Result<KnobTelemetry, String> {
+        let request = match options {
+            Some(opts) => {
+                validate_calibration_options(&opts)?;
+                json!({
+                    "op": "calibrate",
+                    "current": opts.current,
+                    "max_current": opts.max_current,
+                    "voltage": opts.voltage,
+                })
+            }
+            None => json!({ "op": "calibrate" }),
+        };
+        self.exchange_parsed(id, request)
+    }
+    pub fn reference_defaults(&self, id: u64) -> Result<KnobReferenceModes, String> {
+        {
+            let lock = self.0.lock().map_err(|_| "旋钮会话锁已损坏")?;
+            let session = lock
+                .as_ref()
+                .filter(|s| s.id == id)
+                .ok_or("旋钮会话已失效")?;
+            let supported = matches!(
+                session
+                    .last_parsed
+                    .as_ref()
+                    .and_then(|p| p.telemetry.reference_config_version),
+                Some(1 | 2)
+            );
+            if !supported {
+                return Err("当前固件尚未开放参考预设参数，请更新固件后重连".into());
+            }
+        }
+        let sample =
+            self.exchange_parsed(id, json!({ "op": "status", "reference_defaults": true }))?;
+        if !sample.ok {
+            let code = sample.error.as_deref().unwrap_or("");
+            let msg = if code.is_empty() {
+                "读取参考默认参数失败"
+            } else {
+                knob_error_message(code)
+            };
+            return Err(msg.into());
+        }
+        sample
+            .reference_defaults
+            .ok_or_else(|| "设备没有提供参考默认参数".into())
     }
 }
 #[tauri::command]
@@ -269,25 +407,78 @@ pub async fn knob_connect(app: AppHandle, port_name: String) -> Result<KnobSnaps
 #[tauri::command]
 pub async fn knob_disconnect(
     app: AppHandle,
-    expected_session_id: Option<u64>,
+    expected_session_id: Option<JsU64>,
 ) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
         let lifecycle = app.state::<crate::commands::ProductSessionLifecycle>();
         let _guard = lifecycle.0.lock().map_err(|_| "产品会话锁已损坏")?;
-        app.state::<KnobState>().disconnect(expected_session_id)
+        app.state::<KnobState>()
+            .disconnect(expected_session_id.map(Into::into))
     })
     .await
     .map_err(|e| e.to_string())?
 }
 #[tauri::command]
-pub async fn knob_request(
+pub async fn knob_status(
     app: AppHandle,
-    expected_session_id: u64,
-    request: Value,
-) -> Result<Value, String> {
+    expected_session_id: JsU64,
+) -> Result<KnobTelemetry, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<KnobState>().status(expected_session_id.0)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+#[tauri::command]
+pub async fn knob_command(
+    app: AppHandle,
+    expected_session_id: JsU64,
+    op: KnobSimpleOp,
+) -> Result<KnobTelemetry, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<KnobState>().command(expected_session_id.0, op)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+#[tauri::command]
+pub async fn knob_configure(
+    app: AppHandle,
+    expected_session_id: JsU64,
+    config: KnobConfig,
+) -> Result<KnobTelemetry, String> {
     tauri::async_runtime::spawn_blocking(move || {
         app.state::<KnobState>()
-            .request(expected_session_id, request)
+            .configure(expected_session_id.0, config)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+#[tauri::command]
+pub fn knob_snapshot(app: AppHandle) -> Result<KnobSnapshot, String> {
+    app.state::<KnobState>().snapshot()
+}
+#[tauri::command]
+pub async fn knob_calibrate(
+    app: AppHandle,
+    expected_session_id: JsU64,
+    options: Option<KnobCalibrationOptions>,
+) -> Result<KnobTelemetry, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<KnobState>()
+            .calibrate(expected_session_id.0, options)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+#[tauri::command]
+pub async fn knob_reference_defaults(
+    app: AppHandle,
+    expected_session_id: JsU64,
+) -> Result<KnobReferenceModes, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<KnobState>()
+            .reference_defaults(expected_session_id.0)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -351,6 +542,7 @@ mod tests {
                 id,
                 sequence: 0,
                 port_name: "mock".into(),
+                last_parsed: None,
             },
             mock,
         )
@@ -456,6 +648,97 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["status", "enable", "disable"]
         );
+    }
+
+    #[test]
+    fn typed_session_enforces_status_first_preserves_wire_values_and_drops_on_corrupt_reply() {
+        let v8: Value = serde_json::from_str(include_str!(
+            "../../src/lib/__fixtures__/knob-v8-status.json"
+        ))
+        .unwrap();
+        let v5: Value = serde_json::from_str(include_str!(
+            "../../src/lib/__fixtures__/knob-v5-status.json"
+        ))
+        .unwrap();
+        let v22: Value = serde_json::from_str(include_str!(
+            "../../src/lib/__fixtures__/knob-v22-status.json"
+        ))
+        .unwrap();
+        let v22_defaults: Value = serde_json::from_str(include_str!(
+            "../../src/lib/__fixtures__/knob-v22-defaults.json"
+        ))
+        .unwrap();
+
+        // 1. Configure before status fails without disconnecting
+        let (session, mock) = mock_session(80);
+        mock.lock().unwrap().reply = Some(v8.clone());
+        let state = KnobState::default();
+        state.establish(session).unwrap();
+        assert!(state
+            .configure(80, smartknob_core::default_knob_config())
+            .unwrap_err()
+            .contains("先读取设备状态"));
+        assert!(state.snapshot().unwrap().connected);
+
+        // 2. Status + configure omits voltage_limit on v8 and keeps untouched float32 values
+        let sample = state.status(80).unwrap();
+        let mut draft = sample.config.clone();
+        draft.mode = 2;
+        draft.voltage_limit = Some(9.9);
+        state.configure(80, draft).unwrap();
+        {
+            let trace = mock.lock().unwrap();
+            let sent = trace.requests.last().unwrap();
+            assert_eq!(sent["op"], "configure");
+            assert_eq!(sent["config"]["mode"], 2);
+            assert!(sent["config"].get("voltage_limit").is_none());
+            assert_eq!(
+                sent["config"]["current_limit"],
+                v8["config"]["current_limit"]
+            );
+        }
+
+        // 3. Wheel enable without usb_wheel.supported fails without disconnecting
+        assert!(state
+            .command(80, KnobSimpleOp::WheelEnable)
+            .unwrap_err()
+            .contains("USB 滚轮"));
+        assert!(state.snapshot().unwrap().connected);
+
+        // 4. Corrupt telemetry disconnects session
+        let mut corrupt = v8.clone();
+        corrupt["effective_voltage_limit"] = json!(2);
+        mock.lock().unwrap().reply = Some(corrupt);
+        assert!(state.status(80).unwrap_err().contains("自动电压能力"));
+        assert!(!state.snapshot().unwrap().connected);
+
+        // 5. Legacy v5 preserves wire voltage_limit read-only
+        let (session5, mock5) = mock_session(81);
+        mock5.lock().unwrap().reply = Some(v5.clone());
+        state.establish(session5).unwrap();
+        let sample5 = state.status(81).unwrap();
+        let mut draft5 = smartknob_core::knob_editable_config(&sample5.config);
+        draft5.mode = 3;
+        draft5.voltage_limit = Some(999.0);
+        state.configure(81, draft5).unwrap();
+        assert_eq!(
+            mock5.lock().unwrap().requests.last().unwrap()["config"]["voltage_limit"],
+            v5["config"]["voltage_limit"]
+        );
+
+        // 6. v22 reference defaults query returns typed map and keeps session alive
+        let (session22, mock22) = mock_session(82);
+        mock22.lock().unwrap().reply = Some(v22.clone());
+        state.establish(session22).unwrap();
+        let _ = state.status(82).unwrap();
+        mock22.lock().unwrap().reply = Some(v22_defaults);
+        let defaults = state.reference_defaults(82).unwrap();
+        assert_eq!(defaults.len(), 12);
+        assert_eq!(
+            mock22.lock().unwrap().requests.last().unwrap()["reference_defaults"],
+            json!(true)
+        );
+        assert!(state.snapshot().unwrap().connected);
     }
 
     // These tests only change legacy fields. Keep the full snapshot for
@@ -815,6 +1098,7 @@ mod serial_tests {
                 id: 1,
                 sequence: 0,
                 port_name: "pty".into(),
+                last_parsed: None,
             },
             device,
         )

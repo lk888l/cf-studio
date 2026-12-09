@@ -5,11 +5,12 @@ use object::read::elf::{FileHeader, ProgramHeader};
 use object::{elf, LittleEndian};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use specta::Type;
 
 pub const FLASH_START: u64 = 0x0800_0000;
 pub const MAX_FILE_SIZE: usize = 16 * 1024 * 1024;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, Type)]
 #[serde(rename_all = "lowercase")]
 pub enum Chip {
     Stm32f411ceu,
@@ -80,13 +81,13 @@ impl Chip {
 
 /// Product profiles retain their fixed layout. A standalone SWD probe resolves
 /// its Flash bounds from the connected target instead of a product profile.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, Type)]
 #[serde(rename_all = "lowercase")]
 pub enum AutomaticTarget {
     Auto,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, Type)]
 #[serde(untagged)]
 pub enum TargetSelection {
     Fixed(Chip),
@@ -110,7 +111,7 @@ impl From<Chip> for TargetSelection {
     }
 }
 
-#[derive(Clone, Copy, Deserialize, Serialize)]
+#[derive(Clone, Copy, Deserialize, Serialize, Type)]
 #[serde(rename_all = "lowercase")]
 pub enum ImageFormat {
     Bin,
@@ -118,26 +119,31 @@ pub enum ImageFormat {
     Elf,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Type)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ImageRequest {
     pub format: ImageFormat,
     pub data: Vec<u8>,
+    #[specta(type = specta_typescript::Number)]
     pub base_address: u64,
     pub chip: TargetSelection,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ImageRegion {
+    #[specta(type = specta_typescript::Number)]
     pub address: u64,
+    #[specta(type = specta_typescript::Number)]
     pub length: usize,
 }
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ImageSummary {
+    #[specta(type = specta_typescript::Number)]
     pub file_size: usize,
+    #[specta(type = specta_typescript::Number)]
     pub programmed_size: usize,
     pub sha256: String,
     pub regions: Vec<ImageRegion>,
@@ -295,6 +301,100 @@ fn parse_elf(data: &[u8]) -> Result<Vec<(u64, Vec<u8>)>, String> {
         }
     }
     Ok(chunks)
+}
+
+pub const GAMEBOX_APPLICATION_BYTES: usize = 62 * 1024;
+const GAMEBOX_FLASH_BASE_U32: u32 = 0x0800_0000;
+const GAMEBOX_SRAM_BASE: u32 = 0x2000_0000;
+const GAMEBOX_SRAM_END: u32 = GAMEBOX_SRAM_BASE + 20 * 1024;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct GameBoxFirmwareReport {
+    pub name: String,
+    #[specta(type = specta_typescript::Number)]
+    pub size: usize,
+    pub crc32: String,
+    pub initial_stack_pointer: Option<u32>,
+    pub reset_vector: Option<u32>,
+    pub vector_valid: bool,
+    pub fits_internal_flash: bool,
+    pub issues: Vec<String>,
+}
+
+/// IEEE CRC-32 for file comparison; it is not firmware authentication.
+pub fn gamebox_crc32(bytes: &[u8]) -> String {
+    let mut crc = 0xffff_ffff_u32;
+    for &byte in bytes {
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            crc = (crc >> 1) ^ if crc & 1 != 0 { 0xedb8_8320 } else { 0 };
+        }
+    }
+    format!("{:08X}", crc ^ 0xffff_ffff)
+}
+
+pub fn analyze_gamebox_firmware(name: &str, data: &[u8]) -> GameBoxFirmwareReport {
+    let size = data.len();
+    let initial_stack_pointer =
+        (size >= 8).then(|| u32::from_le_bytes(data[0..4].try_into().unwrap()));
+    let reset_vector = (size >= 8).then(|| u32::from_le_bytes(data[4..8].try_into().unwrap()));
+    let reset_address = reset_vector.map(|v| v & 0xffff_fffe);
+    let stack_valid = initial_stack_pointer
+        .is_some_and(|sp| sp > GAMEBOX_SRAM_BASE && sp <= GAMEBOX_SRAM_END && sp % 8 == 0);
+    let max_span = size.min(GAMEBOX_APPLICATION_BYTES) as u32;
+    let entry_valid = reset_vector.is_some_and(|v| v & 1 == 1)
+        && reset_address.is_some_and(|addr| {
+            addr >= GAMEBOX_FLASH_BASE_U32 + 8 && addr < GAMEBOX_FLASH_BASE_U32 + max_span
+        });
+    let fits_internal_flash = size > 0 && size <= GAMEBOX_APPLICATION_BYTES;
+    let mut issues = Vec::new();
+    let is_bin = name
+        .rsplit_once('.')
+        .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("bin"));
+    if !is_bin {
+        issues.push("当前只检查从 0x08000000 开始的原始 .bin；ELF / HEX 请先转换。".into());
+    }
+    if size < 8 {
+        issues.push("文件不足 8 字节，缺少 Cortex-M 向量表。".into());
+    } else {
+        if !stack_valid {
+            issues.push("初始栈指针必须位于 20 KiB SRAM 内并按 8 字节对齐。".into());
+        }
+        if !entry_valid {
+            issues.push("复位向量必须是当前应用映像内的 Thumb 地址，基址 0x08000000。".into());
+        }
+    }
+    if size > GAMEBOX_APPLICATION_BYTES {
+        issues.push("超过当前 62 KiB 应用区；末尾 2 KiB 为设置保留区，不能覆盖。".into());
+    }
+    GameBoxFirmwareReport {
+        name: name.to_owned(),
+        size,
+        crc32: gamebox_crc32(data),
+        initial_stack_pointer,
+        reset_vector,
+        vector_valid: stack_valid && entry_valid,
+        fits_internal_flash,
+        issues,
+    }
+}
+
+#[tauri::command]
+pub fn gamebox_inspect_firmware(
+    name: String,
+    data: Vec<u8>,
+) -> Result<GameBoxFirmwareReport, String> {
+    let is_bin = name
+        .rsplit_once('.')
+        .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("bin"));
+    if !is_bin {
+        return Err("请选择原始 .bin 固件文件；暂不解析 ELF / HEX。".into());
+    }
+    if data.len() > MAX_FILE_SIZE {
+        return Err("本地检查文件上限为 16 MiB。".into());
+    }
+    Ok(analyze_gamebox_firmware(&name, &data))
 }
 
 #[cfg(test)]
@@ -551,5 +651,68 @@ mod tests {
             .contains("设置保留区"));
         bytes[64..68].copy_from_slice(&0x2000_0000_u32.to_le_bytes());
         assert!(prepare_image(&request(ImageFormat::Elf, bytes, FLASH_START)).is_err());
+    }
+    fn gamebox_bin(size: usize, stack: u32, reset: u32) -> Vec<u8> {
+        let mut bytes = vec![0u8; size];
+        if size >= 8 {
+            bytes[0..4].copy_from_slice(&stack.to_le_bytes());
+            bytes[4..8].copy_from_slice(&reset.to_le_bytes());
+        }
+        bytes
+    }
+
+    #[test]
+    fn gamebox_crc32_matches_ieee_vectors() {
+        assert_eq!(gamebox_crc32(b"123456789"), "CBF43926");
+        assert_eq!(gamebox_crc32(&[]), "00000000");
+    }
+
+    #[test]
+    fn gamebox_local_check_enforces_62kib_boundary_and_vectors() {
+        let valid = analyze_gamebox_firmware(
+            "game.bin",
+            &gamebox_bin(GAMEBOX_APPLICATION_BYTES, 0x2000_5000, 0x0800_0009),
+        );
+        assert!(valid.fits_internal_flash);
+        assert!(valid.vector_valid);
+        assert!(valid.issues.is_empty());
+
+        let oversized = analyze_gamebox_firmware(
+            "game.bin",
+            &gamebox_bin(GAMEBOX_APPLICATION_BYTES + 1, 0x2000_5000, 0x0800_0009),
+        );
+        assert!(!oversized.fits_internal_flash);
+        assert!(oversized.issues.join(",").contains("设置保留区"));
+
+        for (stack, reset) in [
+            (0x2000_0000, 0x0800_0009),
+            (0x2000_5008, 0x0800_0009),
+            (0x2000_000c, 0x0800_0009),
+            (0x2000_5000, 0x0800_0008),
+            (0x2000_5000, 0x0800_0021),
+            (0x2000_5000, 0x0800_0001),
+            (0x2000_5000, 0x0800_f801),
+        ] {
+            assert!(
+                !analyze_gamebox_firmware("game.bin", &gamebox_bin(32, stack, reset)).vector_valid
+            );
+        }
+        assert!(
+            analyze_gamebox_firmware("game.bin", &gamebox_bin(32, 0x2000_0008, 0x0800_001f))
+                .vector_valid
+        );
+
+        let empty = analyze_gamebox_firmware("empty.bin", &[]);
+        assert!(!empty.fits_internal_flash);
+        assert!(!empty.vector_valid);
+        assert_eq!(empty.initial_stack_pointer, None);
+        assert_eq!(empty.reset_vector, None);
+        assert!(!analyze_gamebox_firmware("short.bin", &[0; 7])
+            .issues
+            .is_empty());
+
+        assert!(gamebox_inspect_firmware("firmware.hex".into(), vec![0; 10])
+            .unwrap_err()
+            .contains(".bin"));
     }
 }

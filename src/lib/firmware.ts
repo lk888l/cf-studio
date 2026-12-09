@@ -1,4 +1,16 @@
-import { invoke } from "@tauri-apps/api/core";
+import {
+  type ChipInfo as GeneratedChipInfo,
+  commands,
+  type FirmwareReport_Serialize,
+  type FirmwareStatus_Serialize,
+  type ImageFormat,
+  type ImageRequest,
+  type ImageSummary,
+  type ProbeConfig_Deserialize,
+  type ProbeOption_Serialize,
+  type TargetSelection,
+  type UsbSupport,
+} from "../bindings";
 import { isTauriRuntime } from "./device";
 import { GAMEBOX_APPLICATION_BYTES } from "./gamebox-firmware";
 import type { DapProtocol, NetworkDevice, NetworkProbe } from "./sticks3-network";
@@ -6,9 +18,9 @@ import type { DapProtocol, NetworkDevice, NetworkProbe } from "./sticks3-network
 export const FLASH_START = 0x08000000;
 export const MAX_FIRMWARE_SIZE = 16 * 1024 * 1024;
 export const FLASH_PAGE_SIZE = 256;
-export type FirmwareChip = "auto" | "stm32f411ceu" | "stm32f103c8t6" | "stm32f103cbt6" | "stm32g431cbu6";
+export type FirmwareChip = TargetSelection;
 export type FirmwareProduct = "wl1" | "gamebox" | "sticks3";
-export type FirmwareFormat = "bin" | "hex" | "elf";
+export type FirmwareFormat = ImageFormat;
 
 export const FIRMWARE_TARGETS = {
   wl1: { chip: "stm32f411ceu", label: "STM32F411CEU", flashSize: 512 * 1024, programSize: 512 * 1024, canErase: true, backupPrefix: "WL1" },
@@ -31,11 +43,7 @@ export function resolveFirmwareTarget(product: FirmwareProduct, detected: ChipIn
   return { ...profile, label: detected.name, flashSize: detected.flashSize, programSize: detected.flashSize, backupPrefix: detected.name };
 }
 
-export interface ProbeOption {
-  id: string;
-  name: string;
-  serialNumber: string | null;
-  accessible: boolean;
+export interface ProbeOption extends ProbeOption_Serialize {
   network?: NetworkDevice;
   protocols?: DapProtocol[];
 }
@@ -50,50 +58,12 @@ export function mergeStickS3Probes(usb: ProbeOption[], network: readonly Network
   return [...usb.filter((probe) => probe.id.toLowerCase().startsWith("303a:4004:")), ...network.map(networkProbeOption)];
 }
 
-export interface ProbeConfig {
-  probeId: string;
-  chip: FirmwareChip;
-  speedKhz: number;
-  connectUnderReset: boolean;
-  expectedTarget?: Pick<ChipInfo, "deviceId" | "flashSize" | "uid">;
-  network?: NetworkDevice;
-  protocol?: DapProtocol;
-}
-
-export interface FirmwareImage {
-  format: FirmwareFormat;
-  data: number[];
-  baseAddress: number;
-  chip: FirmwareChip;
-}
-
-export interface ImageSummary {
-  fileSize: number;
-  programmedSize: number;
-  sha256: string;
-  regions: Array<{ address: number; length: number }>;
-}
-
-export interface FirmwareStatus {
-  busy: boolean;
-  stage: string;
-  message: string;
-  completed: number;
-  total: number | null;
-}
-
-export interface ChipInfo {
-  name: string;
-  target: string;
-  deviceId: number;
-  revisionId: number;
-  flashStart: number;
-  flashSize: number;
-  uid: string;
-  speedKhz: number;
-  probeId: string;
-  protocol?: DapProtocol;
-}
+export type ProbeConfig = ProbeConfig_Deserialize;
+export type FirmwareImage = ImageRequest;
+export type { ImageSummary, UsbSupport };
+export type FirmwareStatus = FirmwareStatus_Serialize;
+export type ChipInfo = Omit<GeneratedChipInfo, "protocol"> & { protocol?: DapProtocol };
+export type FirmwareReport = Omit<FirmwareReport_Serialize, "chip"> & { chip: ChipInfo };
 
 export function sameFlashTarget(a: ChipInfo, b: ChipInfo): boolean {
   return a.probeId === b.probeId && (a.protocol ?? "swd") === (b.protocol ?? "swd") && a.deviceId === b.deviceId && a.flashSize === b.flashSize && a.uid === b.uid;
@@ -107,38 +77,28 @@ export function firmwareImageRangeError(summary: ImageSummary, flashSize: number
   return null;
 }
 
-export interface FirmwareReport {
-  chip: ChipInfo;
-  message: string;
-  bytes: number;
-  sha256: string | null;
-  data: number[] | null;
-}
-
-export interface UsbSupport {
-  platform: string;
-  canInstall: boolean;
-  description: string;
-  license: string;
-}
-
-async function desktop<T>(command: string, args?: Record<string, unknown>): Promise<T> {
+function requireDesktop(): void {
   if (!isTauriRuntime()) throw new Error("调试烧录器需要桌面应用；浏览器预览不能访问真实设备或烧录固件。");
-  return invoke<T>(command, args);
+}
+
+async function desktop<T>(run: () => Promise<T>): Promise<T> {
+  requireDesktop();
+  return run();
 }
 
 export const firmwareApi = {
-  status: () => desktop<FirmwareStatus>("firmware_status"),
-  listProbes: () => desktop<ProbeOption[]>("firmware_list_probes"),
-  inspect: (image: FirmwareImage) => desktop<ImageSummary>("firmware_inspect", { image }),
-  read: (config: ProbeConfig) => desktop<FirmwareReport>("firmware_read", { config }),
-  identify: (config: ProbeConfig) => desktop<FirmwareReport>("firmware_identify", { config }),
-  reset: (config: ProbeConfig) => desktop<FirmwareReport>("firmware_reset", { config }),
-  verify: (config: ProbeConfig, image: FirmwareImage) => desktop<FirmwareReport>("firmware_verify", { config, image }),
-  erase: (config: ProbeConfig, confirmation: string) => desktop<FirmwareReport>("firmware_erase", { config, confirmation }),
-  flash: (config: ProbeConfig, image: FirmwareImage, confirmedSha256: string) => desktop<FirmwareReport>("firmware_flash", { config, image, confirmedSha256 }),
-  usbSupport: (sticks3 = false) => desktop<UsbSupport>("firmware_usb_support", sticks3 ? { sticks3 } : undefined),
-  installUsbSupport: (sticks3 = false) => desktop<string>("firmware_install_usb_support", { confirmed: true, ...(sticks3 ? { sticks3 } : {}) }),
+  status: () => desktop(() => commands.firmwareStatus()),
+  listProbes: () => desktop<ProbeOption[]>(() => commands.firmwareListProbes()),
+  inspect: (image: FirmwareImage) => desktop(() => commands.firmwareInspect(image)),
+  read: (config: ProbeConfig) => desktop(() => commands.firmwareRead(config)),
+  identify: (config: ProbeConfig) => desktop(() => commands.firmwareIdentify(config)),
+  reset: (config: ProbeConfig) => desktop(() => commands.firmwareReset(config)),
+  verify: (config: ProbeConfig, image: FirmwareImage) => desktop(() => commands.firmwareVerify(config, image)),
+  erase: (config: ProbeConfig, confirmation: string) => desktop(() => commands.firmwareErase(config, confirmation)),
+  flash: (config: ProbeConfig, image: FirmwareImage, confirmedSha256: string) =>
+    desktop(() => commands.firmwareFlash(config, image, confirmedSha256)),
+  usbSupport: (sticks3 = false) => desktop(() => commands.firmwareUsbSupport(sticks3 ? true : null)),
+  installUsbSupport: (sticks3 = false) => desktop(() => commands.firmwareInstallUsbSupport(true, sticks3 ? true : null)),
 };
 
 export function firmwareFormat(name: string): FirmwareFormat {

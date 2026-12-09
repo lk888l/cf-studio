@@ -1,7 +1,10 @@
-use crate::{commands::ProductSessionLifecycle, desktop};
+use crate::{
+    bindings::{JsF64, JsU64},
+    commands::ProductSessionLifecycle,
+    desktop,
+};
 use foc_drive::{Discovery, Feedback, Link, Mode, Motor, Pdo, Phase, Service, Target};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
 use std::collections::VecDeque;
 use std::{
     sync::{
@@ -18,24 +21,56 @@ type Reply<T> = Result<T, String>;
 const LEASE: Duration = Duration::from_secs(3);
 const IDLE: Duration = Duration::from_millis(350);
 
-#[derive(Deserialize)]
+#[derive(Deserialize, specta::Type)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Action {
-    Start { mode: Mode, period_ms: u16 },
-    Target { target: Target },
-    Halt { on: bool },
+    Start {
+        mode: Mode,
+        period_ms: u16,
+    },
+    Target {
+        target: Target,
+    },
+    Halt {
+        on: bool,
+    },
     QuickStop,
-    Read { addresses: Vec<(u16, u8)> },
-    Write { index: u16, sub: u8, value: f64 },
-    ReadPdo { slot: u8 },
-    WritePdo { config: Pdo },
-    Packed { on: bool },
-    Service { command: Service },
+    Read {
+        addresses: Vec<(u16, u8)>,
+    },
+    Write {
+        index: u16,
+        sub: u8,
+        #[specta(type = specta_typescript::Number)]
+        value: f64,
+    },
+    ReadPdo {
+        slot: u8,
+    },
+    WritePdo {
+        config: Pdo,
+    },
+    Packed {
+        on: bool,
+    },
+    Service {
+        command: Service,
+    },
 }
 
+#[derive(Serialize, specta::Type)]
+#[serde(untagged)]
+pub enum ActionValue {
+    Read(Vec<JsF64>),
+    Write(JsF64),
+    ReadPdo(Pdo),
+}
+
+pub type ActionResult = Option<ActionValue>;
+
 impl Action {
-    async fn apply(self, motor: &mut Motor) -> Reply<Value> {
-        let result: Result<Value, _> = async {
+    async fn apply(self, motor: &mut Motor) -> Reply<ActionResult> {
+        let result: Result<ActionResult, _> = async {
             match self {
                 Self::Start { mode, period_ms } => motor.start(mode, period_ms).await?,
                 Self::Target { target } => motor.set_target(target)?,
@@ -47,44 +82,61 @@ impl Action {
                     }
                     let mut values = Vec::new();
                     for (index, sub) in addresses {
-                        values.push(motor.read(index, sub).await?);
+                        values.push(JsF64(motor.read(index, sub).await?));
                     }
-                    return Ok(json!(values));
+                    return Ok(Some(ActionValue::Read(values)));
                 }
                 Self::Write { index, sub, value } => {
-                    return Ok(json!(motor.set_parameter(index, sub, value).await?))
+                    return Ok(Some(ActionValue::Write(JsF64(
+                        motor.set_parameter(index, sub, value).await?,
+                    ))));
                 }
-                Self::ReadPdo { slot } => return Ok(json!(motor.read_pdo(slot).await?)),
+                Self::ReadPdo { slot } => {
+                    return Ok(Some(ActionValue::ReadPdo(motor.read_pdo(slot).await?)));
+                }
                 Self::WritePdo { config } => motor.set_pdo(config).await?,
                 Self::Packed { on } => motor.set_packed(on).await?,
                 Self::Service { command } => motor.service(command).await?,
             }
-            Ok(Value::Null)
+            Ok(None)
         }
         .await;
         result.map_err(|error| format!("{error:#}"))
     }
 }
 
-#[derive(Clone, Serialize)]
-struct TracePoint {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, specta::Type)]
+pub enum TraceSource {
+    #[serde(rename = "SDO")]
+    Sdo,
+    #[serde(rename = "TPDO4")]
+    Tpdo4,
+}
+
+#[derive(Clone, Serialize, specta::Type)]
+pub struct TracePoint {
+    #[specta(type = specta_typescript::Number)]
     seq: u64,
+    #[specta(type = specta_typescript::Number)]
     time: u64,
     phase: Phase,
-    source: &'static str,
+    source: TraceSource,
     feedback: Feedback,
 }
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, Serialize, specta::Type)]
 pub struct Snapshot {
+    #[specta(type = specta_typescript::Number)]
     session: u64,
     link: Link,
     feedback: Feedback,
     phase: Phase,
     mode: Option<Mode>,
+    #[specta(type = specta_typescript::Number)]
     sample: u64,
+    #[specta(type = specta_typescript::Number)]
     age_ms: u64,
-    source: &'static str,
+    source: TraceSource,
     error: Option<String>,
     io_error: Option<String>,
     reset: bool,
@@ -130,7 +182,7 @@ impl Live {
     }
 }
 type Shared = Arc<Mutex<Live>>;
-type Request = (u64, Action, oneshot::Sender<Reply<Value>>);
+type Request = (u64, Action, oneshot::Sender<Reply<ActionResult>>);
 struct Urgent {
     exit: bool,
     physical_off: bool,
@@ -199,7 +251,7 @@ impl MotorHost {
                         mode: None,
                         sample: 1,
                         age_ms: 0,
-                        source: "SDO",
+                        source: TraceSource::Sdo,
                         error: None,
                         io_error: None,
                         reset: false,
@@ -345,7 +397,11 @@ async fn sample_motor(motor: &mut Motor, shared: &Shared, epoch: &AtomicU64) {
             live.view.feedback = sample;
             live.view.sample += 1;
             live.observed = Instant::now();
-            live.view.source = if cyclic { "TPDO4" } else { "SDO" };
+            live.view.source = if cyclic {
+                TraceSource::Tpdo4
+            } else {
+                TraceSource::Sdo
+            };
             live.view.io_error = None;
             live.record();
         }
@@ -385,34 +441,42 @@ pub async fn foc_listen(app: AppHandle, link: Link) -> Reply<Discovery> {
 #[tauri::command]
 pub async fn foc_release(
     app: AppHandle,
-    session: Option<u64>,
+    session: Option<JsU64>,
     physical_off: Option<bool>,
 ) -> Reply<()> {
     tauri::async_runtime::spawn_blocking(move || {
         let lifecycle = app.state::<ProductSessionLifecycle>();
         let _guard = lifecycle.0.lock().unwrap();
-        app.state::<MotorHost>()
-            .urgent(session, true, physical_off.unwrap_or(false))
+        app.state::<MotorHost>().urgent(
+            session.map(Into::into),
+            true,
+            physical_off.unwrap_or(false),
+        )
     })
     .await
     .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
-pub async fn foc_stop(app: AppHandle, session: u64) -> Reply<()> {
+pub async fn foc_stop(app: AppHandle, session: JsU64) -> Reply<()> {
     tauri::async_runtime::spawn_blocking(move || {
-        app.state::<MotorHost>().urgent(Some(session), false, false)
+        app.state::<MotorHost>()
+            .urgent(Some(session.0), false, false)
     })
     .await
     .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
-pub async fn foc_action(state: State<'_, MotorHost>, session: u64, action: Action) -> Reply<Value> {
+pub async fn foc_action(
+    state: State<'_, MotorHost>,
+    session: JsU64,
+    action: Action,
+) -> Reply<ActionResult> {
     let response = {
         let slot = state.slot.lock().unwrap();
         let handle = slot.as_ref().ok_or("未连接")?;
-        if handle.shared.lock().unwrap().view.session != session {
+        if handle.shared.lock().unwrap().view.session != session.0 {
             return Err("电机会话已变更".into());
         }
         let (reply, response) = oneshot::channel();
@@ -428,14 +492,14 @@ pub async fn foc_action(state: State<'_, MotorHost>, session: u64, action: Actio
 #[tauri::command]
 pub fn foc_snapshot(
     state: State<'_, MotorHost>,
-    session: u64,
-    after_sample: Option<u64>,
+    session: JsU64,
+    after_sample: Option<JsU64>,
 ) -> Reply<Snapshot> {
     let slot = state.slot.lock().unwrap();
     let mut live = slot.as_ref().ok_or("未连接")?.shared.lock().unwrap();
-    if live.view.session != session {
+    if live.view.session != session.0 {
         return Err("电机会话已变更".into());
     }
     live.lease = Instant::now();
-    Ok(live.snapshot(after_sample.unwrap_or(0)))
+    Ok(live.snapshot(after_sample.map_or(0, Into::into)))
 }

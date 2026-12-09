@@ -1,13 +1,14 @@
-import { invoke } from "@tauri-apps/api/core";
+import {
+  commands,
+  type DebugProtocol,
+  type NetworkDevice,
+  type NetworkProbe,
+} from "../bindings";
 import { isTauriRuntime } from "./device";
 import type { S3Snapshot } from "./sticks3";
 
-export interface NetworkDevice { host: string; port: number; serial: string }
-export interface NetworkProbe extends NetworkDevice {
-  vendor: string; product: string; firmwareVersion: string;
-  swd: boolean; jtag: boolean; packetSize: number;
-}
-export type DapProtocol = "swd" | "jtag";
+export type { NetworkDevice, NetworkProbe };
+export type DapProtocol = DebugProtocol;
 
 export function ipv4Error(value: string): string | undefined {
   const parts = value.trim().split(".");
@@ -24,14 +25,14 @@ function desktop(): void {
 export const sticks3Network = {
   discover(): Promise<NetworkDevice[]> {
     desktop();
-    return invoke("sticks3_network_discover");
+    return commands.sticks3NetworkDiscover();
   },
   probe(host: string, port = 4441, expectedSerial?: string): Promise<NetworkProbe> {
     desktop();
     const error = ipv4Error(host);
     if (error) throw new Error(error);
     if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("DAP 端口无效。");
-    return invoke("sticks3_network_probe", { host: host.trim(), port, expectedSerial: expectedSerial ?? null });
+    return commands.sticks3NetworkProbe(host.trim(), port, expectedSerial ?? null);
   },
 };
 

@@ -1,56 +1,48 @@
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const { invoke } = vi.hoisted(() => ({ invoke: vi.fn() }));
+vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 
 import {
   DEFAULT_LEG_GEOMETRY,
-  distance,
-  firmwareLegTravel,
+  computeLegProfile,
   firmwareServoAngle,
-  sampleLegTrajectory,
   solveLegKinematics,
-  solveMotorAngleForHeight,
   trajectoryPolyline,
 } from "./leg-kinematics";
 
+beforeEach(() => {
+  vi.clearAllMocks();
+});
+
 describe("腿部运动学", () => {
-  it("保持原 Python 模型的各杆长度约束", () => {
-    const pose = solveLegKinematics(DEFAULT_LEG_GEOMETRY, 45);
-    expect(pose).not.toBeNull();
-    if (!pose) return;
-
-    expect(distance(pose.pivot, pose.crank)).toBeCloseTo(40, 8);
-    expect(distance(pose.anchor, pose.knee)).toBeCloseTo(40, 8);
-    expect(distance(pose.knee, pose.crank)).toBeCloseTo(20, 8);
-    expect(distance(pose.crank, pose.wheel)).toBeCloseTo(50, 8);
-    expect(pose.wheel.x).toBeCloseTo(0.4285, 3);
-    expect(pose.wheel.y).toBeCloseTo(69.8060, 3);
-  });
-
-  it("不可装配的几何参数返回空解", () => {
-    const geometry = { ...DEFAULT_LEG_GEOMETRY, anchorX: 200 };
-    expect(solveLegKinematics(geometry, 45)).toBeNull();
-  });
-
-  it("生成可直接绘制且不含非法值的轮心轨迹", () => {
-    const points = sampleLegTrajectory(DEFAULT_LEG_GEOMETRY, 0, 120, 2);
-    const polyline = trajectoryPolyline(points);
-    // The original 0..120° slider intentionally includes an unreachable tail.
-    expect(points).toHaveLength(41);
-    expect(polyline).not.toContain("NaN");
-    expect(polyline.split(" ")).toHaveLength(41);
-  });
-
-  it("复现固件的腿高逆解与三层限幅", () => {
-    expect(solveMotorAngleForHeight(DEFAULT_LEG_GEOMETRY, 44.5)).toBeCloseTo(11.189, 3);
-    expect(solveMotorAngleForHeight(DEFAULT_LEG_GEOMETRY, 78.5)).toBeCloseTo(60.408, 3);
-
-    const travel = firmwareLegTravel(DEFAULT_LEG_GEOMETRY);
-    expect(travel).not.toBeNull();
-    if (!travel) return;
-    expect(travel.minimumTheta).toBeCloseTo(11.189, 3);
-    expect(travel.maximumTheta).toBe(60);
-    expect(travel.minimumHeight).toBeCloseTo(44.5, 2);
-    expect(travel.maximumHeight).toBeCloseTo(78.293, 3);
-    expect(firmwareServoAngle(travel.minimumTheta)).toBeCloseTo(1.189, 3);
+  it("格式化轨迹折线并按固件限幅换算舵机命令角", () => {
+    expect(trajectoryPolyline([
+      { theta: 12, x: 1.234, y: 45.678 },
+      { theta: 24, x: -3.5, y: 60 },
+    ])).toBe("1.23,45.68 -3.50,60.00");
+    expect(firmwareServoAngle(11.189)).toBeCloseTo(1.189, 3);
+    expect(firmwareServoAngle(0)).toBe(0);
     expect(firmwareServoAngle(80)).toBe(50);
+  });
+
+  it("将曲线剖面与单点求解委托给 Rust 命令", async () => {
+    const profile = {
+      firmwareTravel: { minimumTheta: 11.189, maximumTheta: 60, minimumHeight: 44.5, maximumHeight: 78.293 },
+      thetaMin: 11.2,
+      thetaMax: 60,
+      solverTrajectory: [],
+      trajectory: [],
+      solverTraceSegments: [],
+      traceSegments: [],
+      mechanismEnvelope: [],
+    };
+    invoke.mockResolvedValueOnce(profile);
+    await expect(computeLegProfile(DEFAULT_LEG_GEOMETRY)).resolves.toEqual(profile);
+    expect(invoke).toHaveBeenCalledWith("leg_kinematics_profile", { geometry: DEFAULT_LEG_GEOMETRY }, undefined);
+
+    invoke.mockResolvedValueOnce(null);
+    await expect(solveLegKinematics(DEFAULT_LEG_GEOMETRY, 45)).resolves.toBeNull();
+    expect(invoke).toHaveBeenCalledWith("leg_kinematics_solve", { geometry: DEFAULT_LEG_GEOMETRY, theta: 45 }, undefined);
   });
 });

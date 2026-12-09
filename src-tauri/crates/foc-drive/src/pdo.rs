@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 pub(crate) const OFF: u32 = 1 << 31;
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
 pub struct Pdo {
     pub slot: u8,
     pub cob: u32,

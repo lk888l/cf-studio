@@ -1,19 +1,10 @@
+import { commands, type GameBoxFirmwareReport_Serialize } from "../bindings";
+
 export const GAMEBOX_APPLICATION_BYTES = 62 * 1024;
 export const GAMEBOX_FLASH_BASE = 0x0800_0000;
-const SRAM_BASE = 0x2000_0000;
-const SRAM_END = SRAM_BASE + 20 * 1024;
 const MAX_INSPECTION_BYTES = 16 * 1024 * 1024;
 
-export interface GameBoxFirmwareReport {
-  name: string;
-  size: number;
-  crc32: string;
-  initialStackPointer: number | null;
-  resetVector: number | null;
-  vectorValid: boolean;
-  fitsInternalFlash: boolean;
-  issues: string[];
-}
+export type GameBoxFirmwareReport = GameBoxFirmwareReport_Serialize;
 
 export const GAMEBOX_GAMES: readonly { id: string; name: string; description: string; category: "游戏" | "工具" }[] = [
   { id: "dino", name: "Dino · 小恐龙", description: "Jump / Up / Enter 开始或跳跃，速度随分数提高。", category: "游戏" },
@@ -30,42 +21,9 @@ export const GAMEBOX_GAMES: readonly { id: string; name: string; description: st
   { id: "i2c-scan", name: "I2C Scan · 寻址", description: "PB8 / PB9 扫描地址，Enter / Jump 重新扫描，上下浏览结果。", category: "工具" },
 ];
 
-/** IEEE CRC-32 for file comparison; it is not firmware authentication. */
-export function gameBoxCrc32(bytes: Uint8Array): string {
-  let crc = 0xffff_ffff;
-  for (const byte of bytes) {
-    crc ^= byte;
-    for (let bit = 0; bit < 8; bit++) crc = (crc >>> 1) ^ ((crc & 1) ? 0xedb8_8320 : 0);
-  }
-  return ((crc ^ 0xffff_ffff) >>> 0).toString(16).padStart(8, "0").toUpperCase();
-}
-
-export function analyzeGameBoxFirmware(name: string, buffer: ArrayBuffer): GameBoxFirmwareReport {
-  const size = buffer.byteLength;
-  const view = new DataView(buffer);
-  const initialStackPointer = size >= 8 ? view.getUint32(0, true) : null;
-  const resetVector = size >= 8 ? view.getUint32(4, true) : null;
-  const resetAddress = resetVector === null ? null : (resetVector & 0xffff_fffe) >>> 0;
-  const stackValid = initialStackPointer !== null && initialStackPointer > SRAM_BASE
-    && initialStackPointer <= SRAM_END && initialStackPointer % 8 === 0;
-  const entryValid = resetVector !== null && (resetVector & 1) === 1 && resetAddress !== null
-    && resetAddress >= GAMEBOX_FLASH_BASE + 8
-    && resetAddress < GAMEBOX_FLASH_BASE + Math.min(size, GAMEBOX_APPLICATION_BYTES);
-  const fitsInternalFlash = size > 0 && size <= GAMEBOX_APPLICATION_BYTES;
-  const issues: string[] = [];
-  if (!/\.bin$/i.test(name)) issues.push("当前只检查从 0x08000000 开始的原始 .bin；ELF / HEX 请先转换。");
-  if (size < 8) issues.push("文件不足 8 字节，缺少 Cortex-M 向量表。");
-  else {
-    if (!stackValid) issues.push("初始栈指针必须位于 20 KiB SRAM 内并按 8 字节对齐。");
-    if (!entryValid) issues.push("复位向量必须是当前应用映像内的 Thumb 地址，基址 0x08000000。");
-  }
-  if (size > GAMEBOX_APPLICATION_BYTES) issues.push("超过当前 62 KiB 应用区；末尾 2 KiB 为设置保留区，不能覆盖。");
-  return { name, size, crc32: gameBoxCrc32(new Uint8Array(buffer)), initialStackPointer, resetVector,
-    vectorValid: stackValid && entryValid, fitsInternalFlash, issues };
-}
-
 export async function inspectGameBoxFirmware(file: File): Promise<GameBoxFirmwareReport> {
   if (!/\.bin$/i.test(file.name)) throw new Error("请选择原始 .bin 固件文件；暂不解析 ELF / HEX。");
   if (file.size > MAX_INSPECTION_BYTES) throw new Error("本地检查文件上限为 16 MiB。");
-  return analyzeGameBoxFirmware(file.name, await file.arrayBuffer());
+  const bytes = Array.from(new Uint8Array(await file.arrayBuffer()));
+  return commands.gameboxInspectFirmware(file.name, bytes);
 }

@@ -1,23 +1,170 @@
 use std::collections::BTreeMap;
 use std::io::ErrorKind;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
+
+use serde::{Deserialize, Serialize};
+use specta::Type;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::protocol::{
-    validate_motion_target, validate_text_command_for_target, FirmwareUpdate, LegacyAsciiCodec,
-    ProtocolCodec, ValidatedCommand, ValidatedMotionCommand,
+    parse_flash_save_reply, validate_motion_target, validate_text_command_for_target,
+    FirmwareUpdate, FlashSaveReply, LegacyAsciiCodec, ProtocolCodec, ValidatedCommand,
+    ValidatedMotionCommand,
 };
 use crate::transport::{SerialTransport, Transport};
 use crate::types::{
-    ConnectionSnapshot, ConnectionTarget, ConsoleEvent, DisconnectedEvent, MotionTargetRequest,
-    SerialConfig, TelemetryFrame,
+    ConnectionMode, ConnectionSnapshot, ConnectionTarget, ConsoleEvent, DisconnectedEvent,
+    MotionTargetRequest, SerialConfig, TelemetryFrame,
 };
 
 static NEXT_SESSION_ID: AtomicU64 = AtomicU64::new(1);
+const FLASH_SAVE_TIMEOUT: Duration = Duration::from_secs(10);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(tag = "status", rename_all = "lowercase")]
+pub enum ParameterSaveOutcome {
+    Saved,
+    Unchanged,
+    Error { message: String, unconfirmed: bool },
+}
+
+#[derive(Default)]
+struct FlashSaveState {
+    in_flight: bool,
+    unconfirmed: bool,
+    cancelled: bool,
+    closed: bool,
+    reply: Option<FlashSaveReply>,
+}
+
+#[derive(Default)]
+pub(crate) struct FlashSaveTracker {
+    state: Mutex<FlashSaveState>,
+    condvar: Condvar,
+}
+
+impl FlashSaveTracker {
+    fn lock_state(&self) -> std::sync::MutexGuard<'_, FlashSaveState> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(crate) fn begin(&self) -> Result<(), String> {
+        let mut state = self.lock_state();
+        if state.closed {
+            return Err("设备已断开，无法确认参数是否已保存到 Flash。".into());
+        }
+        if state.unconfirmed {
+            return Err("上次保存结果未确认，请断开并重新连接小车后再保存。".into());
+        }
+        if state.in_flight {
+            return Err("已有保存操作正在等待固件回执，请勿重复保存。".into());
+        }
+        state.in_flight = true;
+        state.cancelled = false;
+        state.reply = None;
+        Ok(())
+    }
+
+    pub(crate) fn observe_rx_line(&self, line: &str) {
+        let Some(reply) = parse_flash_save_reply(line) else {
+            return;
+        };
+        let mut state = self.lock_state();
+        if state.in_flight && state.reply.is_none() {
+            state.reply = Some(reply);
+            self.condvar.notify_all();
+        }
+    }
+
+    pub(crate) fn mark_send_failed(&self) {
+        let mut state = self.lock_state();
+        if state.in_flight {
+            state.in_flight = false;
+            state.unconfirmed = true;
+            self.condvar.notify_all();
+        }
+    }
+
+    pub(crate) fn cancel(&self) {
+        let mut state = self.lock_state();
+        if state.in_flight {
+            state.cancelled = true;
+            state.unconfirmed = true;
+            self.condvar.notify_all();
+        }
+    }
+
+    pub(crate) fn close(&self) {
+        let mut state = self.lock_state();
+        state.closed = true;
+        if state.in_flight {
+            state.unconfirmed = true;
+        }
+        self.condvar.notify_all();
+    }
+
+    pub(crate) fn wait_for_reply(&self, timeout: Duration) -> ParameterSaveOutcome {
+        let deadline = Instant::now() + timeout;
+        let mut state = self.lock_state();
+        loop {
+            if state.cancelled {
+                state.in_flight = false;
+                state.unconfirmed = true;
+                return ParameterSaveOutcome::Error {
+                    message: "已取消等待保存回执，无法确认参数是否已写入 Flash。".into(),
+                    unconfirmed: true,
+                };
+            }
+            if state.closed {
+                state.in_flight = false;
+                state.unconfirmed = true;
+                return ParameterSaveOutcome::Error {
+                    message: "设备已断开，无法确认参数是否已保存到 Flash。".into(),
+                    unconfirmed: true,
+                };
+            }
+            if let Some(reply) = state.reply.take() {
+                state.in_flight = false;
+                return match reply {
+                    FlashSaveReply::Saved => ParameterSaveOutcome::Saved,
+                    FlashSaveReply::Unchanged => ParameterSaveOutcome::Unchanged,
+                    FlashSaveReply::Error {
+                        message,
+                        unconfirmed,
+                    } => {
+                        if unconfirmed {
+                            state.unconfirmed = true;
+                        }
+                        ParameterSaveOutcome::Error {
+                            message,
+                            unconfirmed,
+                        }
+                    }
+                };
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                state.in_flight = false;
+                state.unconfirmed = true;
+                return ParameterSaveOutcome::Error {
+                    message:
+                        "等待保存回执超时，无法确认参数是否已写入 Flash；请检查连接或固件版本。"
+                            .into(),
+                    unconfirmed: true,
+                };
+            }
+            let (next_state, _) = self
+                .condvar
+                .wait_timeout(state, remaining)
+                .unwrap_or_else(|e| e.into_inner());
+            state = next_state;
+        }
+    }
+}
 
 pub fn unix_millis() -> u64 {
     SystemTime::now()
@@ -68,7 +215,7 @@ impl AppState {
         let session = DeviceSession::from_transport(
             app,
             transport,
-            "serial",
+            ConnectionMode::Serial,
             Some(config.baud_rate),
             config.allow_unsafe_writes,
             config.connection_target,
@@ -94,7 +241,7 @@ impl AppState {
         let session = DeviceSession::from_transport(
             app,
             transport,
-            "ble",
+            ConnectionMode::Ble,
             None,
             writes_unlocked,
             ConnectionTarget::Robot,
@@ -206,6 +353,61 @@ impl AppState {
         }
         Ok(())
     }
+
+    pub fn save_motion_parameters(
+        &self,
+        app: &AppHandle,
+        expected_session_id: u64,
+    ) -> Result<ParameterSaveOutcome, String> {
+        let tracker = {
+            let mut guard = self.session.lock().map_err(|_| "设备会话状态已损坏")?;
+            let session = guard
+                .as_mut()
+                .ok_or("设备已断开，无法确认参数是否已保存到 Flash。")?;
+            if session.session_id != expected_session_id {
+                return Err("设备会话已变化，已取消旧连接的保存任务；无法确认保存结果。".into());
+            }
+            if !session.alive.load(Ordering::Acquire) {
+                return Err("设备已断开，无法确认参数是否已保存到 Flash。".into());
+            }
+            let command = session.validate_text_command("save")?;
+            let tracker = Arc::clone(&session.flash_save);
+            tracker.begin()?;
+            if let Err(reason) = session.send_validated_text(&command) {
+                tracker.mark_send_failed();
+                emit_disconnected(app, session.session_id, reason.clone());
+                schedule_fault_disconnect(app, session.session_id);
+                return Ok(ParameterSaveOutcome::Error {
+                    message: reason,
+                    unconfirmed: true,
+                });
+            }
+            let mock_reply = match &session.writer {
+                SessionWriter::Mock(control) => mock_feature_reply(control, &command.text),
+                SessionWriter::Serial(_) => None,
+            };
+            emit_console(app, session.session_id, "tx", command.text);
+            if let Some(reply) = mock_reply {
+                emit_console(app, session.session_id, "rx", reply.clone());
+                tracker.observe_rx_line(&reply);
+            }
+            tracker
+        };
+        Ok(tracker.wait_for_reply(FLASH_SAVE_TIMEOUT))
+    }
+
+    pub fn cancel_save_motion_parameters(
+        &self,
+        expected_session_id: Option<u64>,
+    ) -> Result<(), String> {
+        let guard = self.session.lock().map_err(|_| "设备会话状态已损坏")?;
+        if let Some(session) = guard.as_ref() {
+            if expected_session_id.is_none_or(|id| id == session.session_id) {
+                session.flash_save.cancel();
+            }
+        }
+        Ok(())
+    }
 }
 
 type SharedSerialWriter = Arc<Mutex<Box<dyn Transport>>>;
@@ -217,6 +419,7 @@ struct SerialReaderContext {
     telemetry_enabled: Arc<AtomicBool>,
     writer: SharedSerialWriter,
     last_motion_height: SharedMotionHeight,
+    flash_save: Arc<FlashSaveTracker>,
     session_id: u64,
     connection_target: ConnectionTarget,
 }
@@ -265,7 +468,7 @@ impl Default for MockControl {
 }
 
 struct DeviceSession {
-    mode: &'static str,
+    mode: ConnectionMode,
     connection_target: ConnectionTarget,
     label: String,
     baud_rate: Option<u32>,
@@ -277,6 +480,7 @@ struct DeviceSession {
     writer: SessionWriter,
     reader_thread: Option<JoinHandle<()>>,
     last_motion_height: SharedMotionHeight,
+    flash_save: Arc<FlashSaveTracker>,
     writes_unlocked: bool,
     shutdown_started: bool,
 }
@@ -285,7 +489,7 @@ impl DeviceSession {
     fn from_transport(
         app: AppHandle,
         transport: Box<dyn Transport>,
-        mode: &'static str,
+        mode: ConnectionMode,
         baud_rate: Option<u32>,
         writes_unlocked: bool,
         connection_target: ConnectionTarget,
@@ -302,11 +506,13 @@ impl DeviceSession {
         let telemetry_enabled = Arc::new(AtomicBool::new(false));
         let writer = Arc::new(Mutex::new(transport));
         let last_motion_height = Arc::new(Mutex::new(None));
+        let flash_save = Arc::new(FlashSaveTracker::default());
         let thread_stop = Arc::clone(&stop);
         let thread_alive = Arc::clone(&alive);
         let thread_telemetry_enabled = Arc::clone(&telemetry_enabled);
         let thread_writer = Arc::clone(&writer);
         let thread_last_motion_height = Arc::clone(&last_motion_height);
+        let thread_flash_save = Arc::clone(&flash_save);
         let reader_thread = thread::Builder::new()
             .name("wl1-device-reader".into())
             .spawn(move || {
@@ -319,6 +525,7 @@ impl DeviceSession {
                         telemetry_enabled: thread_telemetry_enabled,
                         writer: thread_writer,
                         last_motion_height: thread_last_motion_height,
+                        flash_save: thread_flash_save,
                         session_id,
                         connection_target,
                     },
@@ -339,6 +546,7 @@ impl DeviceSession {
             writer: SessionWriter::Serial(writer),
             reader_thread: Some(reader_thread),
             last_motion_height,
+            flash_save,
             writes_unlocked,
             shutdown_started: false,
         })
@@ -367,7 +575,7 @@ impl DeviceSession {
             .map_err(|error| format!("无法启动模拟设备任务: {error}"))?;
 
         Ok(Self {
-            mode: "mock",
+            mode: ConnectionMode::Mock,
             connection_target: ConnectionTarget::Robot,
             label: "WL1 模拟器".into(),
             baud_rate: None,
@@ -379,6 +587,7 @@ impl DeviceSession {
             writer: SessionWriter::Mock(control),
             reader_thread: Some(reader_thread),
             last_motion_height: Arc::new(Mutex::new(None)),
+            flash_save: Arc::new(FlashSaveTracker::default()),
             writes_unlocked: true,
             shutdown_started: false,
         })
@@ -387,7 +596,11 @@ impl DeviceSession {
     fn snapshot(&self) -> ConnectionSnapshot {
         let alive = self.alive.load(Ordering::Acquire);
         ConnectionSnapshot {
-            mode: if alive { self.mode } else { "disconnected" },
+            mode: if alive {
+                self.mode
+            } else {
+                ConnectionMode::Disconnected
+            },
             connection_target: self.connection_target,
             label: if alive {
                 self.label.clone()
@@ -497,6 +710,7 @@ impl DeviceSession {
         self.shutdown_started = true;
         self.stop.store(true, Ordering::Relaxed);
         self.alive.store(false, Ordering::Release);
+        self.flash_save.close();
         self.best_effort_safety();
         if let Some(handle) = self.reader_thread.take() {
             let _ = handle.join();
@@ -737,16 +951,19 @@ fn best_effort_serial_safety(
     let _ = transport.write_command("showrpm -n");
 }
 
+#[allow(clippy::too_many_arguments)]
 fn fail_serial_reader(
     app: &AppHandle,
     alive: &AtomicBool,
     writer: &SharedSerialWriter,
     last_motion_height: &SharedMotionHeight,
+    flash_save: &FlashSaveTracker,
     session_id: u64,
     reason: String,
     connection_target: ConnectionTarget,
 ) {
     alive.store(false, Ordering::Release);
+    flash_save.close();
     // Safety cleanup must not depend on a responsive WebView receiving the
     // disconnect event. The UI event only updates presentation/session state.
     best_effort_serial_safety(writer, last_motion_height, connection_target);
@@ -787,6 +1004,7 @@ fn serial_reader_loop(
         telemetry_enabled,
         writer,
         last_motion_height,
+        flash_save,
         session_id,
         connection_target,
     } = context;
@@ -825,6 +1043,7 @@ fn serial_reader_loop(
                         &update,
                         FirmwareUpdate::Servo { .. } | FirmwareUpdate::Log(_)
                     ) {
+                        flash_save.observe_rx_line(&text);
                         emit_console(&app, session_id, "rx", text.clone());
                     }
                     let decoded_at = unix_millis();
@@ -854,6 +1073,7 @@ fn serial_reader_loop(
                         &alive,
                         &writer,
                         &last_motion_height,
+                        &flash_save,
                         session_id,
                         "设备接收超过 4096 字节仍无换行，帧边界已失步；设备会话已锁定".into(),
                         connection_target,
@@ -869,6 +1089,7 @@ fn serial_reader_loop(
                     &alive,
                     &writer,
                     &last_motion_height,
+                    &flash_save,
                     session_id,
                     reason,
                     connection_target,
@@ -885,6 +1106,7 @@ fn serial_reader_loop(
                 &alive,
                 &writer,
                 &last_motion_height,
+                &flash_save,
                 session_id,
                 reason,
                 connection_target,
@@ -996,7 +1218,7 @@ mod tests {
 
     fn failing_serial_session(writes: Arc<Mutex<Vec<String>>>) -> DeviceSession {
         DeviceSession {
-            mode: "serial",
+            mode: ConnectionMode::Serial,
             connection_target: ConnectionTarget::Robot,
             label: "TEST".into(),
             baud_rate: Some(115_200),
@@ -1010,6 +1232,7 @@ mod tests {
             })))),
             reader_thread: None,
             last_motion_height: Arc::new(Mutex::new(None)),
+            flash_save: Arc::new(FlashSaveTracker::default()),
             writes_unlocked: true,
             shutdown_started: false,
         }
@@ -1042,7 +1265,7 @@ mod tests {
         assert!(session.validate_text_command("uid").is_ok());
         assert!(session.validate_text_command("rollbias").is_ok());
         assert!(session.validate_text_command("rollbias 1.5").is_err());
-        assert_eq!(session.snapshot().mode, "serial");
+        assert_eq!(session.snapshot().mode, ConnectionMode::Serial);
         assert!(writes.lock().unwrap().is_empty());
 
         session.writes_unlocked = true;
@@ -1052,7 +1275,7 @@ mod tests {
         assert!(session.validate_text_command("save").is_err());
         assert!(session.validate_text_command("rollbias").is_err());
         assert!(session.validate_text_command("rollbias 1.5").is_err());
-        assert_eq!(session.snapshot().mode, "serial");
+        assert_eq!(session.snapshot().mode, ConnectionMode::Serial);
         assert!(writes.lock().unwrap().is_empty());
     }
 
@@ -1146,7 +1369,7 @@ mod tests {
         assert!(session.ensure_motion_supported().is_err());
         assert!(session.ensure_telemetry_supported(true).is_err());
         assert!(session.ensure_telemetry_supported(false).is_ok());
-        assert_eq!(session.snapshot().mode, "serial");
+        assert_eq!(session.snapshot().mode, ConnectionMode::Serial);
         assert!(!session.snapshot().telemetry_enabled);
         assert!(writes.lock().unwrap().is_empty());
     }
@@ -1174,7 +1397,7 @@ mod tests {
         let command =
             validate_text_command_for_target("anglepid -p 65", ConnectionTarget::Remote).unwrap();
         assert!(session.send_validated_text(&command).is_err());
-        assert_eq!(session.snapshot().mode, "disconnected");
+        assert_eq!(session.snapshot().mode, ConnectionMode::Disconnected);
         drop(session);
         assert_eq!(*writes.lock().unwrap(), ["anglepid -p 65"]);
     }
@@ -1272,5 +1495,83 @@ mod tests {
             .check(true, started + Duration::from_secs(4))
             .unwrap()
             .contains("连续失败"));
+    }
+
+    #[test]
+    fn flash_save_tracker_handles_saved_unchanged_and_retryable_firmware_rejections() {
+        let tracker = FlashSaveTracker::default();
+        tracker.begin().unwrap();
+        tracker.observe_rx_line("unrelated log");
+        tracker.observe_rx_line("save: ok (all motion parameters)");
+        assert_eq!(
+            tracker.wait_for_reply(Duration::from_millis(50)),
+            ParameterSaveOutcome::Saved
+        );
+
+        tracker.begin().unwrap();
+        tracker.observe_rx_line("save: unchanged (no flash write)");
+        assert_eq!(
+            tracker.wait_for_reply(Duration::from_millis(50)),
+            ParameterSaveOutcome::Unchanged
+        );
+
+        // Known rejection keeps session unblocked so user can retry manually.
+        tracker.begin().unwrap();
+        tracker.observe_rx_line("save: busy; system is starting");
+        assert!(matches!(
+            tracker.wait_for_reply(Duration::from_millis(50)),
+            ParameterSaveOutcome::Error { ref message, unconfirmed: false } if message.contains("正在启动")
+        ));
+        tracker.begin().unwrap();
+        tracker.observe_rx_line("save: ok (all motion parameters)");
+        assert_eq!(
+            tracker.wait_for_reply(Duration::from_millis(50)),
+            ParameterSaveOutcome::Saved
+        );
+    }
+
+    #[test]
+    fn flash_save_tracker_blocks_session_after_timeout_cancel_unknown_or_concurrent_attempt() {
+        let tracker = FlashSaveTracker::default();
+        tracker.begin().unwrap();
+        assert!(tracker.begin().unwrap_err().contains("请勿重复保存"));
+        assert!(matches!(
+            tracker.wait_for_reply(Duration::from_millis(10)),
+            ParameterSaveOutcome::Error { ref message, unconfirmed: true } if message.contains("超时")
+        ));
+        // Late ACK after timeout cannot unblock or confirm a later save.
+        tracker.observe_rx_line("save: ok (all motion parameters)");
+        assert!(tracker.begin().unwrap_err().contains("重新连接"));
+
+        let tracker = FlashSaveTracker::default();
+        tracker.begin().unwrap();
+        tracker.cancel();
+        assert!(matches!(
+            tracker.wait_for_reply(Duration::from_millis(50)),
+            ParameterSaveOutcome::Error { ref message, unconfirmed: true } if message.contains("已取消")
+        ));
+        assert!(tracker.begin().unwrap_err().contains("重新连接"));
+
+        let tracker = FlashSaveTracker::default();
+        tracker.begin().unwrap();
+        tracker.observe_rx_line("save: unknown failure");
+        assert!(matches!(
+            tracker.wait_for_reply(Duration::from_millis(50)),
+            ParameterSaveOutcome::Error { ref message, unconfirmed: true } if message.contains("未确认保存")
+        ));
+        assert!(tracker.begin().unwrap_err().contains("重新连接"));
+
+        let tracker = Arc::new(FlashSaveTracker::default());
+        tracker.begin().unwrap();
+        let closer = Arc::clone(&tracker);
+        let handle = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(10));
+            closer.close();
+        });
+        assert!(matches!(
+            tracker.wait_for_reply(Duration::from_secs(1)),
+            ParameterSaveOutcome::Error { ref message, unconfirmed: true } if message.contains("设备已断开")
+        ));
+        handle.join().unwrap();
     }
 }

@@ -12,6 +12,7 @@ use btleplug::api::{
 use btleplug::platform::Peripheral;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use specta::Type;
 use tauri::{ipc::Channel, State};
 use tokio::time::{sleep, timeout, Instant};
 
@@ -77,7 +78,7 @@ impl Drop for Operation<'_> {
     }
 }
 
-#[derive(Deserialize, Serialize, Debug, Clone)]
+#[derive(Deserialize, Serialize, Debug, Clone, Type)]
 pub struct OtaStatus {
     job: u32,
     received: u32,
@@ -93,7 +94,8 @@ pub struct OtaStatus {
     result: String,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Type)]
+#[serde(rename = "BleOtaProgress")]
 pub struct Progress {
     received: u32,
     phase: &'static str,

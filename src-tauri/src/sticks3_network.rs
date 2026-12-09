@@ -10,6 +10,7 @@ use probe_rs::probe::{
     Probe,
 };
 use serde::{Deserialize, Serialize};
+use specta::Type;
 use tauri::{AppHandle, Manager};
 
 const DISCOVERY_PORT: u16 = 4442;
@@ -27,7 +28,7 @@ impl StickS3NetworkState {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct NetworkDevice {
     pub host: String,
@@ -50,7 +51,7 @@ impl NetworkDevice {
     }
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct NetworkProbe {
     #[serde(flatten)]

@@ -1,10 +1,12 @@
 #![forbid(unsafe_code)]
 
+mod bindings;
 mod bluetooth;
 mod c3_ble_ota;
 mod c3_ota;
 mod commands;
 mod deskpet;
+mod deskpet_model;
 mod desktop;
 mod firmware;
 mod firmware_image;
@@ -12,9 +14,11 @@ mod firmware_target;
 mod firmware_usb;
 mod foc;
 mod gamebox;
+mod kinematics;
 mod knob;
 mod mifare;
 mod nfc;
+mod nfc_diff;
 mod pc_monitor;
 mod pn532;
 mod protocol;
@@ -53,6 +57,7 @@ fn refuse_linux_root_execution() {
 pub fn run() {
     #[cfg(target_os = "linux")]
     refuse_linux_root_execution();
+    let specta_builder = bindings::builder();
     let mut builder = tauri::Builder::default();
     if !desktop::is_ui_worker() {
         builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
@@ -68,6 +73,7 @@ pub fn run() {
         .manage(state::AppState::default())
         .manage(bluetooth::BluetoothState::default())
         .manage(c3_ble_ota::OtaState::default())
+        .manage(c3_ota::WifiOtaState::default())
         .manage(gamebox::GameBoxState::default())
         .manage(deskpet::PetState::default())
         .manage(knob::KnobState::default())
@@ -79,77 +85,7 @@ pub fn run() {
         .manage(commands::ProductSessionLifecycle::default())
         .manage(firmware::FirmwareState::default())
         .setup(desktop::setup)
-        .invoke_handler(tauri::generate_handler![
-            desktop::desktop_enter_background,
-            desktop::desktop_save_preferences,
-            desktop::storage_api::user_config_status,
-            desktop::storage_api::user_config_get,
-            desktop::storage_api::user_config_set,
-            desktop::storage_api::user_config_import,
-            desktop::storage_api::user_config_retry,
-            desktop::storage_api::user_config_reset,
-            desktop::storage_api::user_config_flush,
-            desktop::lifecycle::desktop_ui_ready,
-            desktop::lifecycle::desktop_complete_close,
-            desktop::lifecycle::desktop_cancel_close,
-            pc_monitor::pc_monitor_start,
-            pc_monitor::pc_monitor_stop,
-            pc_monitor::pc_monitor_snapshot,
-            pc_monitor::pc_monitor_devices,
-            firmware::firmware_status,
-            firmware::firmware_list_probes,
-            firmware::firmware_inspect,
-            firmware::firmware_read,
-            firmware::firmware_identify,
-            firmware::firmware_verify,
-            firmware::firmware_reset,
-            firmware::firmware_erase,
-            firmware::firmware_flash,
-            firmware_usb::firmware_usb_support,
-            firmware_usb::firmware_install_usb_support,
-            commands::list_serial_ports,
-            foc::foc_connect,
-            foc::foc_listen,
-            foc::foc_snapshot,
-            foc::foc_action,
-            foc::foc_stop,
-            foc::foc_release,
-            knob::knob_connect,
-            knob::knob_disconnect,
-            knob::knob_request,
-            commands::scan_bluetooth_devices,
-            commands::connect_device,
-            commands::disconnect_device,
-            commands::send_text_command,
-            commands::send_motion_target,
-            commands::set_telemetry,
-            commands::connection_snapshot,
-            commands::device_capabilities,
-            commands::gamebox_connect,
-            commands::gamebox_disconnect,
-            commands::gamebox_snapshot,
-            commands::nfc_connect,
-            commands::nfc_disconnect,
-            commands::nfc_snapshot,
-            commands::nfc_cancel,
-            commands::nfc_read_card,
-            commands::nfc_write_card,
-            commands::sticks3_connect,
-            commands::sticks3_disconnect,
-            commands::sticks3_snapshot,
-            commands::sticks3_request,
-            commands::pet_connect,
-            commands::pet_disconnect,
-            commands::pet_snapshot,
-            c3_ota::c3_ota_request,
-            c3_ble_ota::c3_ble_scan,
-            c3_ble_ota::c3_ble_status,
-            c3_ble_ota::c3_ble_install,
-            c3_ble_ota::c3_ble_cancel,
-            commands::pet_command,
-            sticks3_network::sticks3_network_discover,
-            sticks3_network::sticks3_network_probe,
-        ])
+        .invoke_handler(specta_builder.invoke_handler())
         .build(tauri::generate_context!())
         .expect("WL1 Studio 初始化失败")
         .run(|app, event| {

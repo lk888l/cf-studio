@@ -98,7 +98,7 @@ describe("电脑监控工作任务与界面生命周期", () => {
     expect(gateway.getSnapshot().sessionId).toBe("session-a");
     expect(gateway.getSnapshot().running).toBe(true);
     await gateway.stop();
-    expect(invoke).toHaveBeenLastCalledWith("pc_monitor_stop", { expectedSessionId: "session-a" });
+    expect(invoke).toHaveBeenLastCalledWith("pc_monitor_stop", { expectedSessionId: "session-a" }, undefined);
     expect(gateway.getSnapshot().running).toBe(false);
   });
   it("拒绝错误IP和不支持的周期，失败命令后仍能重试", async () => {
@@ -137,7 +137,7 @@ describe("电脑监控工作任务与界面生命周期", () => {
       .mockResolvedValueOnce({ ...running, ...disabled, sessionId: "session-b" });
     await gateway.start(enabled);
     await gateway.start(disabled);
-    expect(invoke).toHaveBeenLastCalledWith("pc_monitor_start", { config: disabled });
+    expect(invoke).toHaveBeenLastCalledWith("pc_monitor_start", { config: disabled }, undefined);
     expect(gateway.getSnapshot()).toMatchObject({ running: true, gpuEnabled: false, gpuUuid: "GPU-1", targetIp: config.targetIp, sessionId: "session-b" });
   });
   it("GPU 切换期间点击停止，停止重建后的会话", async () => {
@@ -146,7 +146,7 @@ describe("电脑监控工作任务与界面生命周期", () => {
     invoke.mockResolvedValueOnce({ ...running, gpuEnabled: false, sessionId: "session-b" })
       .mockResolvedValueOnce(emptyMonitorSnapshot());
     await Promise.all([gateway.start({ ...config, gpuEnabled: false }), gateway.stop()]);
-    expect(invoke).toHaveBeenLastCalledWith("pc_monitor_stop", { expectedSessionId: "session-b" });
+    expect(invoke).toHaveBeenLastCalledWith("pc_monitor_stop", { expectedSessionId: "session-b" }, undefined);
     expect(gateway.getSnapshot().running).toBe(false);
   });
   it("保存启动设置后读取原生配置，迟到的旧轮询不能覆盖它", async () => {
@@ -160,7 +160,7 @@ describe("电脑监控工作任务与界面生命周期", () => {
     await gateway.savePreferences(preferences);
     finishPoll(emptyMonitorSnapshot());
     await old;
-    expect(invoke).toHaveBeenCalledWith("desktop_save_preferences", { preferences });
+    expect(invoke).toHaveBeenCalledWith("desktop_save_preferences", { preferences }, undefined);
     expect(gateway.getSnapshot().desktop?.preferences).toEqual(preferences);
     expect(gateway.getSnapshot().running).toBe(true);
   });

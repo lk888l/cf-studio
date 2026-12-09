@@ -7,7 +7,7 @@ const { invoke, listen, handlers } = vi.hoisted(() => ({
 }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 vi.mock("@tauri-apps/api/event", () => ({ listen }));
-import { GameBoxGateway, parseGameBoxLine } from "./gamebox";
+import { GameBoxGateway } from "./gamebox";
 
 const closed: GameBoxSnapshot = { mode: "disconnected", label: "未连接", identified: false, receivedLines: 0 };
 let backend: GameBoxSnapshot;
@@ -26,48 +26,33 @@ beforeEach(() => {
 });
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 
-describe("GameBox 已核实日志协议", () => {
-  it("精确启动标记才确认身份，按键流不冒充握手", () => {
-    expect(parseGameBoxLine("GAMEBOX FW2 UART-TX-DMA READY")).toEqual({ type: "ready" });
-    expect(parseGameBoxLine("prefix GAMEBOX FW2 UART-TX-DMA READY")).toBeUndefined();
-    expect(parseGameBoxLine("BTN 4294967295 BACK LONG 650")).toEqual({
-      type: "button", key: "BACK", action: "LONG", heldMs: 650, uptimeMs: 4294967295,
-    });
-    for (const line of ["BTN 4294967296 UP PRESSED 0", "BTN 1 UP PRESSED 4294967296", "BTN -1 UP CLICK 0",
-      "BTN 1 A CLICK 0", "BTN 1 UP UNKNOWN 0", "BTN 1 UP CLICK 0 extra", "BTN 1 UP CLICK 0\n",
-      "BTN 1 UP CLICK 0\r", "BTN 1 UP CLICK 0\u2028", "BTN 1  UP CLICK 0", " BTN 1 UP CLICK 0"]) {
-      expect(parseGameBoxLine(line)).toBeUndefined();
-    }
-  });
-});
-
 describe("GameBox 会话生命周期", () => {
-  it("只接收日志，无写命令，并隔离旧会话事件", async () => {
+  it("只接收后端解析后的日志帧，无写命令，并隔离旧会话事件", async () => {
     const gateway = new GameBoxGateway();
     const events: GameBoxEvent[] = [];
     gateway.subscribe((event) => events.push(event));
     await gateway.initialize();
     await gateway.connect("COM7");
-    receive({ kind: "line", sessionId: 1, timestamp: 10, text: "BTN 1 UP PRESSED 0" });
+    receive({ kind: "line", sessionId: 1, timestamp: 10, text: "BTN 1 UP PRESSED 0", frame: { type: "button", uptimeMs: 1, key: "UP", action: "PRESSED", heldMs: 0 } });
     expect(gateway.connection.identified).toBe(false);
-    receive({ kind: "line", sessionId: 1, timestamp: 20, text: "GAMEBOX FW2 UART-TX-DMA READY" });
+    receive({ kind: "line", sessionId: 1, timestamp: 20, text: "GAMEBOX FW2 UART-TX-DMA READY", frame: { type: "ready" }, identified: true });
     expect(gateway.connection.identified).toBe(true);
     backend = { ...backend, sessionId: 2 };
     await gateway.connect("COM7");
     events.length = 0;
     receive({ kind: "disconnected", sessionId: 1, timestamp: 30, text: "old fault" });
-    receive({ kind: "line", sessionId: 1, timestamp: 31, text: "GAMEBOX FW2 UART-TX-DMA READY" });
+    receive({ kind: "line", sessionId: 1, timestamp: 31, text: "GAMEBOX FW2 UART-TX-DMA READY", frame: { type: "ready" }, identified: true });
     expect(events).toHaveLength(0);
     expect(gateway.connection).toMatchObject({ sessionId: 2, identified: false });
     expect(invoke.mock.calls.every(([name]) => ["gamebox_connect", "gamebox_disconnect"].includes(name))).toBe(true);
     await gateway.disconnect();
-    expect(invoke).toHaveBeenLastCalledWith("gamebox_disconnect", { expectedSessionId: 2 });
+    expect(invoke).toHaveBeenLastCalledWith("gamebox_disconnect", { expectedSessionId: 2 }, undefined);
   });
   it("保留connect响应前的启动和断开事件", async () => {
     const gateway = new GameBoxGateway();
     invoke.mockImplementation(async (name: string) => {
       if (name === "gamebox_connect") {
-        receive({ kind: "line", sessionId: 1, timestamp: 10, text: "GAMEBOX FW2 UART-TX-DMA READY", receivedLines: 1 });
+        receive({ kind: "line", sessionId: 1, timestamp: 10, text: "GAMEBOX FW2 UART-TX-DMA READY", frame: { type: "ready" }, receivedLines: 1, identified: true });
         receive({ kind: "disconnected", sessionId: 1, timestamp: 11, text: "拔出" });
         return backend;
       }
@@ -80,6 +65,7 @@ describe("GameBox 会话生命周期", () => {
     invoke.mockImplementation(async (name: string) => {
       if (name === "gamebox_connect") {
         receive({ kind: "line", sessionId: 1, timestamp: 10, text: "BTN 1 UP CLICK 0",
+          frame: { type: "button", uptimeMs: 1, key: "UP", action: "CLICK", heldMs: 0 },
           receivedLines: 300, droppedLines: 44, identified: true });
         return backend;
       }
@@ -88,6 +74,7 @@ describe("GameBox 会话生命周期", () => {
     await gateway.connect("COM7");
     expect(gateway.connection).toMatchObject({ receivedLines: 300, droppedLines: 44, identified: true });
     receive({ kind: "line", sessionId: 1, timestamp: 9, text: "BTN 0 UP PRESSED 0",
+      frame: { type: "button", uptimeMs: 0, key: "UP", action: "PRESSED", heldMs: 0 },
       receivedLines: 2, droppedLines: 0, identified: false });
     expect(gateway.connection).toMatchObject({ receivedLines: 300, droppedLines: 44, identified: true, lastActivity: 10 });
   });

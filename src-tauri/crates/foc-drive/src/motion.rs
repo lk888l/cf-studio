@@ -8,7 +8,7 @@ pub(crate) const FEEDBACK: [u32; 11] = [
     0x21000910, 0x60610008, 0x21000208,
 ];
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "snake_case")]
 pub enum Mode {
     Velocity,
@@ -63,24 +63,31 @@ impl Mode {
     }
 }
 
-#[derive(Clone, Copy, Debug, Deserialize)]
+#[derive(Clone, Copy, Debug, Deserialize, specta::Type)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Target {
     Velocity {
+        #[specta(type = u32)]
         rev_s: f32,
     },
     Torque {
         permille: i16,
     },
     Position {
+        #[specta(type = u32)]
         rev: f32,
         relative: bool,
     },
     Mit {
+        #[specta(type = u32)]
         rev: f32,
+        #[specta(type = u32)]
         rev_s: f32,
+        #[specta(type = u32)]
         kp: f32,
+        #[specta(type = u32)]
         kd: f32,
+        #[specta(type = u32)]
         nm: f32,
     },
 }
@@ -179,11 +186,13 @@ pub(crate) fn command_frame(
     })
 }
 
-#[derive(Clone, Copy, Debug, Default, Serialize)]
+#[derive(Clone, Copy, Debug, Default, Serialize, specta::Type)]
 pub struct Feedback {
     pub status: u16,
     pub fault: u16,
+    #[specta(type = u32)]
     pub position: f32,
+    #[specta(type = u32)]
     pub velocity: f32,
     pub id_ma: i32,
     pub iq_ma: i32,

@@ -1,6 +1,6 @@
 import { ArrowLeftRight, Download, FileJson, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { LiquidGlass } from "../LiquidGlass";
-import { useMemo, useRef, useState, type Dispatch } from "react";
+import { useEffect, useRef, useState, type Dispatch } from "react";
 
 import { downloadCardDump, formatUid, parseCardDump, type CardDump } from "../../lib/nfc";
 import {
@@ -10,6 +10,7 @@ import {
   type ComparisonByte,
   type ComparisonStatus,
   type ComparisonWorkspace,
+  type DumpComparison,
 } from "../../lib/nfc-comparison";
 
 const statusLabels: Record<ComparisonStatus, string> = { equal: "一致", different: "不同", unknown: "无法确认" };
@@ -53,9 +54,31 @@ export function NfcComparePage({ dump, dumpSource, connected, busy, workspace, d
   const [filter, setFilter] = useState("changes");
   const [kind, setKind] = useState("all");
   const [sector, setSector] = useState("all");
+  const [result, setResult] = useState<DumpComparison | null>(null);
   const a = workspace.entries.find((entry) => entry.id === workspace.a);
   const b = workspace.entries.find((entry) => entry.id === workspace.b);
-  const result = useMemo(() => a && b ? compareCardDumps(a.dump, b.dump) : null, [a, b]);
+
+  useEffect(() => {
+    if (!a || !b) {
+      setResult(null);
+      return;
+    }
+    let cancelled = false;
+    void compareCardDumps(a.dump, b.dump)
+      .then((comparison) => {
+        if (!cancelled) setResult(comparison);
+      })
+      .catch((reason) => {
+        if (!cancelled) {
+          setResult(null);
+          setError(`对比失败：${reason instanceof Error ? reason.message : String(reason)}`);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [a, b]);
+
   const sectorCount = a?.dump.kind === "classic1k" ? 16 : a?.dump.kind === "classic4k" ? 40 : 0;
   const activeKind = !sectorCount && kind === "trailer" ? "all" : kind;
   const activeSector = sectorCount && Number(sector) < sectorCount ? sector : "all";

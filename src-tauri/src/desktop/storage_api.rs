@@ -2,13 +2,15 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use specta::Type;
 use tauri::{AppHandle, Manager};
 
 use super::{
     bridge, lock, portable, settings::SettingsStore, user_config::UserConfigStore, DesktopState,
 };
+use crate::bindings::JsJson;
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct UserConfigStatus {
     pub directory: Option<String>,
@@ -148,25 +150,35 @@ pub async fn user_config_status(app: AppHandle) -> Result<UserConfigStatus, Stri
 }
 
 #[tauri::command]
-pub async fn user_config_get(app: AppHandle, key: String) -> Result<Option<Value>, String> {
+pub async fn user_config_get(app: AppHandle, key: String) -> Result<Option<JsJson>, String> {
     super::user_config::validate_key(&key)?;
     match call(app, bridge::Request::UserConfigGet(key)).await? {
-        bridge::Reply::UserConfig(value) => Ok(value),
+        bridge::Reply::UserConfig(value) => Ok(value.map(JsJson)),
         _ => Err("用户配置读取响应无效".into()),
     }
 }
 
 #[tauri::command]
-pub async fn user_config_set(app: AppHandle, key: String, value: Value) -> Result<(), String> {
+pub async fn user_config_set(app: AppHandle, key: String, value: JsJson) -> Result<(), String> {
     super::user_config::validate_key(&key)?;
-    saved(call(app, bridge::Request::UserConfigSet { key, value }).await?)
+    saved(
+        call(
+            app,
+            bridge::Request::UserConfigSet {
+                key,
+                value: value.0,
+            },
+        )
+        .await?,
+    )
 }
 
 #[tauri::command]
 pub async fn user_config_import(
     app: AppHandle,
-    entries: BTreeMap<String, Value>,
+    entries: BTreeMap<String, JsJson>,
 ) -> Result<(), String> {
+    let entries = entries.into_iter().map(|(k, v)| (k, v.0)).collect();
     saved(call(app, bridge::Request::UserConfigImport(entries)).await?)
 }
 

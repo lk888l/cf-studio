@@ -1,5 +1,5 @@
-import { invoke } from "@tauri-apps/api/core";
 import { useSyncExternalStore } from "react";
+import { commands } from "../bindings";
 import { isTauriRuntime } from "./device";
 
 export const USER_STORAGE_KEYS = [
@@ -9,7 +9,6 @@ export const USER_STORAGE_KEYS = [
   "studio.sticks3.port.v1", "studio.sticks3.network-host.v1",
 ] as const;
 type StorageKey = typeof USER_STORAGE_KEYS[number];
-interface NativeStatus { directory: string | null; warning: string | null; blocked: boolean; legacyImportCompleted: boolean }
 export interface UserStorageStatus {
   directory: string | null;
   warning: string | null;
@@ -71,11 +70,11 @@ async function hydrate(): Promise<void> {
     publish({ initialized: true, blocked: false, directory: null, warning: null });
     return;
   }
-  const native = await invoke<NativeStatus>("user_config_status");
+  const native = await commands.userConfigStatus();
   nativeWarning = native.warning;
   publish({ directory: native.directory, warning: native.warning, blocked: native.blocked });
   if (native.blocked) throw new Error(native.warning ?? "用户配置损坏，请重试或恢复默认设置。");
-  const restored = await Promise.all(USER_STORAGE_KEYS.map(async (key) => [key, await invoke<unknown>("user_config_get", { key })] as const));
+  const restored = await Promise.all(USER_STORAGE_KEYS.map(async (key) => [key, await commands.userConfigGet(key)] as const));
   cache.clear();
   for (const [key, value] of restored) {
     if (value === null) continue;
@@ -107,13 +106,13 @@ async function hydrate(): Promise<void> {
       } catch { /* One damaged legacy preference must not block the others. */ }
     }
     try {
-      await invoke<void>("user_config_import", { entries });
+      await commands.userConfigImport(entries);
       migrationPending = false;
     }
     catch (reason) {
       migrationPending = true;
       for (const [key, value] of Object.entries(entries)) dirty.set(key, { value: storedValue(key, value), revision: ++revision });
-      const latest = await invoke<NativeStatus>("user_config_status");
+      const latest = await commands.userConfigStatus();
       nativeWarning = latest.warning;
       publish({ directory: latest.directory, warning: latest.warning ?? errorText(reason), blocked: latest.blocked });
       if (latest.blocked) throw reason;
@@ -144,7 +143,7 @@ export function setStoredItem(key: string, value: string): Promise<boolean> {
   publish({ saving: true });
   const result = queue.then(async () => {
     try {
-      if (isTauriRuntime()) await invoke<void>("user_config_set", { key, value: parsed });
+      if (isTauriRuntime()) await commands.userConfigSet(key, parsed);
       else localStorage.setItem(key, value);
       if (dirty.get(key)?.revision === entry.revision) dirty.delete(key);
       if (!dirty.size) publish({ warning: nativeWarning });
@@ -179,11 +178,11 @@ export function flushUserStorage(): Promise<void> {
     if (isTauriRuntime()) {
       try {
         if (migrationPending) {
-          await invoke<void>("user_config_import", { entries: {} });
+          await commands.userConfigImport({});
           migrationPending = false;
         }
-        await invoke<void>("user_config_flush");
-        const native = await invoke<NativeStatus>("user_config_status");
+        await commands.userConfigFlush();
+        const native = await commands.userConfigStatus();
         nativeWarning = native.warning;
         publish({ directory: native.directory, warning: native.warning, blocked: native.blocked });
         if (native.blocked) throw new Error(native.warning ?? "用户配置不可用。");
@@ -196,14 +195,14 @@ export function flushUserStorage(): Promise<void> {
 
 export async function retryUserStorage(): Promise<void> {
   await queue;
-  if (isTauriRuntime()) await invoke<NativeStatus>("user_config_retry");
+  if (isTauriRuntime()) await commands.userConfigRetry();
   await initializeUserStorage();
   await flushUserStorage();
 }
 
 export async function resetUserStorage(): Promise<void> {
   await queue;
-  if (isTauriRuntime()) await invoke<NativeStatus>("user_config_reset", { invalidKeys: invalidNativeKeys.size ? [...invalidNativeKeys] : null });
+  if (isTauriRuntime()) await commands.userConfigReset(invalidNativeKeys.size ? [...invalidNativeKeys] : null);
   else for (const key of USER_STORAGE_KEYS) localStorage.removeItem(key);
   cache.clear(); dirty.clear(); invalidNativeKeys.clear(); nativeWarning = null; migrationPending = false;
   publish({ initialized: false, blocked: false, warning: null });

@@ -1,7 +1,7 @@
 {
   "$schema": "./node_modules/@biomejs/biome/configuration_schema.json",
   "files": {
-    "includes": ["src/**", "vite.config.ts"]
+    "includes": ["src/**", "!src/bindings.ts", "vite.config.ts"]
   },
   "formatter": {
     "enabled": false

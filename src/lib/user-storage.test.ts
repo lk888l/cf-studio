@@ -58,7 +58,7 @@ describe("便携用户配置的初始化与迁移", () => {
     expect(storage.getStoredItem(themeKey)).toBe('{"accent":"mint"}');
     expect(storage.getStoredItem(portKey)).toBe("COM7");
     expect(storage.getStoredItem(profileKey)).toBeNull();
-    expect(invoke).toHaveBeenCalledWith("user_config_import", { entries: { [portKey]: "COM7" } });
+    expect(invoke).toHaveBeenCalledWith("user_config_import", { entries: { [portKey]: "COM7" } }, undefined);
     expect(browser.setItem).not.toHaveBeenCalled();
     expect(browser.removeItem).not.toHaveBeenCalled();
     expect(browser.getItem).not.toHaveBeenCalledWith("unrelated-secret");
@@ -74,7 +74,7 @@ describe("便携用户配置的初始化与迁移", () => {
     failWrites = false;
     await storage.retryUserStorage();
     expect(nativeValues.get(portKey)).toBe("COM9");
-    expect(invoke).toHaveBeenCalledWith("user_config_flush");
+    expect(invoke).toHaveBeenCalledWith("user_config_flush", undefined, undefined);
   });
 
   it("失败的首次迁移在关闭刷新成功后持久化完成标记，携带配置不会混入另一台机器的旧项", async () => {
@@ -85,7 +85,7 @@ describe("便携用户配置的初始化与迁移", () => {
     failWrites = false;
     await storage.flushUserStorage();
     expect(nativeStatus.legacyImportCompleted).toBe(true);
-    expect(invoke).toHaveBeenCalledWith("user_config_import", { entries: {} });
+    expect(invoke).toHaveBeenCalledWith("user_config_import", { entries: {} }, undefined);
     expect(nativeValues.get(portKey)).toBe("COM9");
     // The same portable store opened on a machine with unrelated legacy data.
     legacyValues.set(themeKey, '{"accent":"violet"}');
@@ -100,7 +100,7 @@ describe("便携用户配置的初始化与迁移", () => {
     expect(await storage.setStoredItem(themeKey, "{}")).toBe(false);
     expect(invoke.mock.calls.some(([command]) => command === "user_config_set")).toBe(false);
     await storage.resetUserStorage();
-    expect(invoke).toHaveBeenCalledWith("user_config_reset", { invalidKeys: null });
+    expect(invoke).toHaveBeenCalledWith("user_config_reset", { invalidKeys: null }, undefined);
     expect(storage.getStoredItem(portKey)).toBeNull();
     expect(invoke.mock.calls.some(([command]) => command === "user_config_import")).toBe(false);
   });
@@ -123,7 +123,7 @@ describe("便携用户配置的初始化与迁移", () => {
     expect(await storage.setStoredItem(portKey, "default port")).toBe(false);
     expect(nativeValues.get(portKey)).toEqual({ invalid: "port" });
     await storage.resetUserStorage();
-    expect(invoke).toHaveBeenCalledWith("user_config_reset", { invalidKeys: [portKey] });
+    expect(invoke).toHaveBeenCalledWith("user_config_reset", { invalidKeys: [portKey] }, undefined);
     expect(storage.getStoredItem(themeKey)).toBe('{"accent":"mint"}');
     expect(await storage.setStoredItem(portKey, "COM3")).toBe(true);
   });

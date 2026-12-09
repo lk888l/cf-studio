@@ -1,11 +1,5 @@
 import type { ConnectionTarget } from "../types";
 
-export type ParsedFirmwareLine =
-  | { type: "imu"; roll: number; pitch: number; yaw: number; accelerationNormG?: number; accelerationTrusted?: boolean }
-  | { type: "rpm"; left: number; right: number }
-  | { type: "servo"; angle: number; x: number; bias: number }
-  | { type: "log"; text: string };
-
 export type RobotFeatureReply =
   | { type: "uid"; uid: string }
   | { type: "autoleg"; enabled: boolean; active: boolean };
@@ -21,87 +15,6 @@ export function parseRobotFeatureReply(raw: string): RobotFeatureReply | null {
 
 export function isReadOnlyFirmwareCommand(command: string): boolean {
   return command.trim() === "uid" || command.trim() === "autoleg status" || command.trim() === "rollbias";
-}
-
-export type FlashSaveReply =
-  | { status: "saved" | "unchanged" }
-  | { status: "error"; message: string; unconfirmed?: boolean };
-
-export function parseFlashSaveReply(raw: string): FlashSaveReply | null {
-  const line = raw.trim();
-  if (line === "save: ok (all motion parameters)") return { status: "saved" };
-  if (line === "save: unchanged (no flash write)") return { status: "unchanged" };
-  if (!line.startsWith("save:")) return null;
-  const errors: Record<string, string> = {
-    "save: usage: save [all|recycle]": "固件拒绝保存命令，请检查固件版本。",
-    "save: busy; system is starting": "小车正在启动，当前未保存；请启动完成后手动重试。",
-    "save: full; use save recycle to erase journal and save": "Flash 参数存储区已满，当前未保存；需要使用固件维护工具清理后再保存。",
-    "save: invalid parameters": "固件检测到无效参数，当前未保存；请检查已下发的参数。",
-    "save: flash error; RAM settings retained": "Flash 写入失败，参数仍保留在 SRAM，尚未确认断电保存。",
-    "save: busy; recycle requires stopped control, or another save is active": "固件正忙或已有保存操作，当前未保存；请稍后手动重试。",
-  };
-  return errors[line]
-    ? { status: "error", message: errors[line] }
-    : { status: "error", message: `固件未确认保存：${line}`, unconfirmed: true };
-}
-
-const finite = (value: number) => Number.isFinite(value);
-
-export function parseFirmwareLine(raw: string): ParsedFirmwareLine {
-  const line = raw.trim();
-  const imuFields = line.split(",").map((part) => part.trim());
-  const imu = imuFields.slice(0, 3).map(Number);
-  const [roll, pitch, yaw] = imu;
-  if (
-    (imuFields.length === 3 || imuFields.length === 5) &&
-    roll !== undefined &&
-    pitch !== undefined &&
-    yaw !== undefined &&
-    imu.every(finite) &&
-    imuFields.slice(0, 3).every((field) => field.length > 0)
-  ) {
-    if (imuFields.length === 3) return { type: "imu", roll, pitch, yaw };
-    const accelerationText = imuFields[3]?.match(/^a=([+-]?[\d.]+)$/)?.[1];
-    const trustedText = imuFields[4]?.match(/^ok=([01])$/)?.[1];
-    const accelerationNormG = Number(accelerationText);
-    if (Number.isFinite(accelerationNormG) && trustedText !== undefined) {
-      return {
-        type: "imu",
-        roll,
-        pitch,
-        yaw,
-        accelerationNormG,
-        accelerationTrusted: trustedText === "1",
-      };
-    }
-  }
-
-  const rpm = /^A:\s*([+-]?[\d.]+)\s+B:\s*([+-]?[\d.]+)$/i.exec(line);
-  if (rpm) {
-    const left = Number(rpm[1]);
-    const right = Number(rpm[2]);
-    if (finite(left) && finite(right)) {
-      return { type: "rpm", left, right };
-    }
-  }
-
-  const servo = /^Servo angel:\s*([+-]?[\d.]+)\s+([+-]?[\d.]+)\s+([+-]?[\d.]+)$/i.exec(
-    line,
-  );
-  if (servo) {
-    const values = servo.slice(1).map(Number);
-    const [angle, x, bias] = values;
-    if (
-      angle !== undefined &&
-      x !== undefined &&
-      bias !== undefined &&
-      values.every(finite)
-    ) {
-      return { type: "servo", angle, x, bias };
-    }
-  }
-
-  return { type: "log", text: line };
 }
 
 export function commandByteLength(command: string): number {

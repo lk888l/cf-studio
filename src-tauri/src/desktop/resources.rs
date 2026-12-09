@@ -8,15 +8,22 @@ use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 
 const RESOURCE_INTERVAL: Duration = Duration::from_secs(1);
 
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ResourceUsage {
+    #[specta(type = Option<specta_typescript::Number>)]
     pub cpu_pct: Option<f32>,
+    #[specta(type = Option<specta_typescript::Number>)]
     pub memory_bytes: Option<u64>,
+    #[specta(type = Option<specta_typescript::Number>)]
     pub backend_cpu_pct: Option<f32>,
+    #[specta(type = Option<specta_typescript::Number>)]
     pub backend_memory_bytes: Option<u64>,
+    #[specta(type = specta_typescript::Number)]
     pub process_count: usize,
+    #[specta(type = Option<specta_typescript::Number>)]
     pub tx_bytes_per_second: Option<f64>,
+    #[specta(type = Option<specta_typescript::Number>)]
     pub packets_per_second: Option<f64>,
 }
 

@@ -1,3 +1,15 @@
+import type {
+  BluetoothDeviceOption_Deserialize,
+  ConnectionMode,
+  ConnectionTarget,
+  DeviceCapabilities,
+  MotionTargetRequest,
+} from "./bindings";
+
+export type { ConnectionMode, ConnectionTarget, DeviceCapabilities };
+export type BluetoothDeviceOption = BluetoothDeviceOption_Deserialize;
+export type MotionTarget = MotionTargetRequest;
+
 export type PageId =
   | "overview"
   | "kinematics"
@@ -7,25 +19,16 @@ export type PageId =
   | "firmware"
   | "diagnostics";
 
-export type ConnectionMode = "disconnected" | "mock" | "serial" | "ble";
-export type ConnectionTarget = "robot" | "remote";
 export type ConnectionChoice = ConnectionTarget | "ble" | "mock";
-
-export interface BluetoothDeviceOption {
-  id: string;
-  name: string;
-  address: string;
-  rssi?: number | null;
-}
 
 export interface SerialPortOption {
   name: string;
   portType: string;
-  vid?: number;
-  pid?: number;
-  manufacturer?: string;
-  product?: string;
-  serialNumber?: string;
+  vid?: number | null;
+  pid?: number | null;
+  manufacturer?: string | null;
+  product?: string | null;
+  serialNumber?: string | null;
 }
 
 export interface SerialConfig {
@@ -110,24 +113,10 @@ export interface ParameterProfile {
   builtIn?: boolean;
 }
 
-export interface DeviceCapabilities {
-  protocolVersion: number;
-  firmwareLabel: string;
-  supported: string[];
-  reserved: string[];
-}
-
 export type DeviceEvent =
   | { type: "telemetry"; sample: TelemetrySample }
   | { type: "console"; entry: ConsoleEntry }
   | { type: "disconnected"; reason?: string };
-
-export interface MotionTarget {
-  turn: number;
-  velocity: number;
-  roll: number;
-  height: number;
-}
 
 export interface PersonalizationSettings {
   accent: "azure" | "violet" | "coral" | "mint";

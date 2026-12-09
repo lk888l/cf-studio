@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serialport::{DataBits, FlowControl, Parity, SerialPort, StopBits};
+use specta::Type;
 use tauri::{AppHandle, Emitter};
 
 use crate::mifare::{self, CardDump, CardKind, DataUnit, KeySource, SectorDump, KEY_BYTES};
@@ -45,14 +46,16 @@ const CARD_GONE_STRIKES: u32 = 8;
 
 static NEXT_SESSION_ID: AtomicU64 = AtomicU64::new(1);
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct NfcSnapshot {
     pub mode: NfcMode,
     pub label: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
     pub session_id: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
     pub connected_at: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub firmware: Option<String>,
@@ -72,7 +75,7 @@ impl Default for NfcSnapshot {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, Serialize, PartialEq, Eq, Type)]
 #[serde(rename_all = "lowercase")]
 pub enum NfcMode {
     Serial,
@@ -130,7 +133,7 @@ impl CardInfo {
     }
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ReadOptions {
     /// Extra keys the operator supplies, tried before giving up on a sector.
@@ -141,7 +144,7 @@ pub struct ReadOptions {
     pub sector_keys: Vec<SectorKeyOverride>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SectorKeyOverride {
     pub sector: u8,
@@ -150,7 +153,7 @@ pub struct SectorKeyOverride {
     pub key_b: bool,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct WriteOptions {
     /// Writing sector 0 block 0 replaces the UID. Genuine NXP cards refuse it;
@@ -178,7 +181,7 @@ fn default_true() -> bool {
     true
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct WriteReport {
     pub uid: String,
@@ -195,16 +198,19 @@ pub struct WriteReport {
     pub uid_matches: bool,
     pub complete_copy: bool,
     pub manufacturer_block_written: Option<bool>,
+    #[specta(type = specta_typescript::Number)]
     pub duration_ms: u64,
     pub failures: Vec<String>,
     pub skips: Vec<String>,
     pub warnings: Vec<String>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct NfcEvent {
+    #[specta(type = specta_typescript::Number)]
     pub session_id: u64,
+    #[specta(type = specta_typescript::Number)]
     pub timestamp: u64,
     pub kind: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -213,8 +219,9 @@ pub struct NfcEvent {
     pub reason: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
+#[serde(rename = "NfcProgress")]
 pub struct Progress {
     pub phase: &'static str,
     pub current: u32,

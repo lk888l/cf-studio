@@ -141,6 +141,53 @@ impl ProtocolCodec for LegacyAsciiCodec {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FlashSaveReply {
+    Saved,
+    Unchanged,
+    Error { message: String, unconfirmed: bool },
+}
+
+pub fn parse_flash_save_reply(raw: &str) -> Option<FlashSaveReply> {
+    let line = raw.trim();
+    if line == "save: ok (all motion parameters)" {
+        return Some(FlashSaveReply::Saved);
+    }
+    if line == "save: unchanged (no flash write)" {
+        return Some(FlashSaveReply::Unchanged);
+    }
+    if !line.starts_with("save:") {
+        return None;
+    }
+    let known = match line {
+        "save: usage: save [all|recycle]" => Some("固件拒绝保存命令，请检查固件版本。"),
+        "save: busy; system is starting" => {
+            Some("小车正在启动，当前未保存；请启动完成后手动重试。")
+        }
+        "save: full; use save recycle to erase journal and save" => {
+            Some("Flash 参数存储区已满，当前未保存；需要使用固件维护工具清理后再保存。")
+        }
+        "save: invalid parameters" => Some("固件检测到无效参数，当前未保存；请检查已下发的参数。"),
+        "save: flash error; RAM settings retained" => {
+            Some("Flash 写入失败，参数仍保留在 SRAM，尚未确认断电保存。")
+        }
+        "save: busy; recycle requires stopped control, or another save is active" => {
+            Some("固件正忙或已有保存操作，当前未保存；请稍后手动重试。")
+        }
+        _ => None,
+    };
+    Some(match known {
+        Some(message) => FlashSaveReply::Error {
+            message: message.to_owned(),
+            unconfirmed: false,
+        },
+        None => FlashSaveReply::Error {
+            message: format!("固件未确认保存：{line}"),
+            unconfirmed: true,
+        },
+    })
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ValidatedCommand {
     pub text: String,
@@ -412,6 +459,63 @@ mod tests {
         }
         for command in ["uid extra", "autoleg", "autoleg toggle", "autoleg on extra"] {
             assert!(validate_text_command(command).is_err(), "{command}");
+        }
+    }
+
+    #[test]
+    fn parses_flash_save_replies_and_distinguishes_known_vs_unconfirmed_errors() {
+        assert_eq!(
+            parse_flash_save_reply("save: ok (all motion parameters)"),
+            Some(FlashSaveReply::Saved)
+        );
+        assert_eq!(
+            parse_flash_save_reply("  save: unchanged (no flash write)\r\n"),
+            Some(FlashSaveReply::Unchanged)
+        );
+        assert_eq!(
+            parse_flash_save_reply("prefix save: ok (all motion parameters)"),
+            None
+        );
+        assert_eq!(parse_flash_save_reply("未知命令: save"), None);
+
+        for (reply, needle) in [
+            ("save: busy; system is starting", "正在启动"),
+            (
+                "save: full; use save recycle to erase journal and save",
+                "已满",
+            ),
+            ("save: invalid parameters", "无效参数"),
+            ("save: flash error; RAM settings retained", "SRAM"),
+            (
+                "save: busy; recycle requires stopped control, or another save is active",
+                "正忙",
+            ),
+            ("save: usage: save [all|recycle]", "固件版本"),
+        ] {
+            let Some(FlashSaveReply::Error {
+                message,
+                unconfirmed,
+            }) = parse_flash_save_reply(reply)
+            else {
+                panic!("expected known error for {reply}");
+            };
+            assert!(!unconfirmed, "{reply}");
+            assert!(message.contains(needle), "{reply}: {message}");
+        }
+
+        for reply in [
+            "save: unknown failure",
+            "save: ok (all motion parameters) extra",
+        ] {
+            let Some(FlashSaveReply::Error {
+                message,
+                unconfirmed,
+            }) = parse_flash_save_reply(reply)
+            else {
+                panic!("expected unconfirmed error for {reply}");
+            };
+            assert!(unconfirmed, "{reply}");
+            assert!(message.contains("未确认保存"), "{reply}: {message}");
         }
     }
 

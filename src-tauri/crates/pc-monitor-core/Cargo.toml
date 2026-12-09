@@ -8,6 +8,7 @@ description = "Lightweight system sampling and UDP telemetry independent of Taur
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+specta = { version = "=2.0.0-rc.29", features = ["derive"] }
 sysinfo = { version = "0.40.3", default-features = false, features = ["system"] }
 nvml-wrapper = "0.13.0"
 mio = { version = "1", features = ["net", "os-poll"] }

@@ -2,12 +2,15 @@ use std::time::Duration;
 
 use tauri::{AppHandle, Manager, State};
 
+use crate::bindings::JsU64;
 use crate::deskpet::{PetSnapshot, PetState};
 use crate::gamebox::{GameBoxSnapshot, GameBoxState};
 use crate::mifare::CardDump;
 use crate::nfc::{NfcSnapshot, NfcState, ReadOptions, WriteOptions, WriteReport};
-use crate::state::AppState;
-use crate::sticks3::{RadioRequest, StickS3Snapshot, StickS3State};
+use crate::state::{AppState, ParameterSaveOutcome};
+use crate::sticks3::{
+    BleScanResults, RadioMutation, StickS3Snapshot, StickS3State, WifiScanResults,
+};
 use crate::types::{
     BluetoothDeviceOption, ConnectionRequestMode, ConnectionSnapshot, ConnectionTarget,
     DeviceCapabilities, MotionTargetRequest, SerialConfig, SerialPortOption,
@@ -160,13 +163,13 @@ fn connect_device_blocking(
 #[tauri::command]
 pub async fn disconnect_device(
     app: AppHandle,
-    expected_session_id: Option<u64>,
+    expected_session_id: Option<JsU64>,
 ) -> Result<ConnectionSnapshot, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let lifecycle = app.state::<ProductSessionLifecycle>();
         let _lifecycle = lifecycle.0.lock().map_err(|_| "产品会话生命周期锁已损坏")?;
         let state = app.state::<AppState>();
-        state.disconnect(expected_session_id)?;
+        state.disconnect(expected_session_id.map(Into::into))?;
         state.snapshot()
     })
     .await
@@ -204,10 +207,10 @@ pub fn gamebox_connect(
 pub fn gamebox_disconnect(
     gamebox: State<'_, GameBoxState>,
     lifecycle: State<'_, ProductSessionLifecycle>,
-    expected_session_id: Option<u64>,
+    expected_session_id: Option<JsU64>,
 ) -> Result<GameBoxSnapshot, String> {
     let _lifecycle = lifecycle.0.lock().map_err(|_| "产品会话生命周期锁已损坏")?;
-    gamebox.disconnect(expected_session_id)?;
+    gamebox.disconnect(expected_session_id.map(Into::into))?;
     gamebox.snapshot()
 }
 
@@ -269,12 +272,13 @@ pub async fn sticks3_connect(app: AppHandle, port_name: String) -> Result<StickS
 #[tauri::command]
 pub async fn sticks3_disconnect(
     app: AppHandle,
-    expected_session_id: Option<u64>,
+    expected_session_id: Option<JsU64>,
 ) -> Result<StickS3Snapshot, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let lifecycle = app.state::<ProductSessionLifecycle>();
         let _lifecycle = lifecycle.0.lock().map_err(|_| "产品会话生命周期锁已损坏")?;
-        app.state::<StickS3State>().disconnect(expected_session_id)
+        app.state::<StickS3State>()
+            .disconnect(expected_session_id.map(Into::into))
     })
     .await
     .map_err(|error| format!("S3 断开任务中断：{error}"))?
@@ -288,17 +292,66 @@ pub async fn sticks3_snapshot(app: AppHandle) -> Result<StickS3Snapshot, String>
 }
 
 #[tauri::command]
-pub async fn sticks3_request(
+pub async fn sticks3_refresh(
     app: AppHandle,
-    expected_session_id: u64,
-    request: RadioRequest,
-) -> Result<serde_json::Value, String> {
+    expected_session_id: JsU64,
+) -> Result<StickS3Snapshot, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        app.state::<StickS3State>()
-            .request(expected_session_id, request)
+        app.state::<StickS3State>().refresh(expected_session_id.0)
     })
     .await
-    .map_err(|error| format!("S3 请求任务中断：{error}"))?
+    .map_err(|error| format!("S3 刷新任务中断：{error}"))?
+}
+
+#[tauri::command]
+pub async fn sticks3_execute(
+    app: AppHandle,
+    expected_session_id: JsU64,
+    request: RadioMutation,
+) -> Result<StickS3Snapshot, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<StickS3State>()
+            .execute(expected_session_id.0, request)
+    })
+    .await
+    .map_err(|error| format!("S3 操作任务中断：{error}"))?
+}
+
+#[tauri::command]
+pub async fn sticks3_scan_wifi(
+    app: AppHandle,
+    expected_session_id: JsU64,
+) -> Result<WifiScanResults, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<StickS3State>().scan_wifi(expected_session_id.0)
+    })
+    .await
+    .map_err(|error| format!("S3 Wi-Fi 扫描任务中断：{error}"))?
+}
+
+#[tauri::command]
+pub async fn sticks3_scan_ble(
+    app: AppHandle,
+    expected_session_id: JsU64,
+) -> Result<BleScanResults, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<StickS3State>().scan_ble(expected_session_id.0)
+    })
+    .await
+    .map_err(|error| format!("S3 BLE 扫描任务中断：{error}"))?
+}
+
+#[tauri::command]
+pub async fn sticks3_ble_services(
+    app: AppHandle,
+    expected_session_id: JsU64,
+) -> Result<Vec<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<StickS3State>()
+            .ble_services(expected_session_id.0)
+    })
+    .await
+    .map_err(|error| format!("S3 BLE 服务读取任务中断：{error}"))?
 }
 
 #[tauri::command]
@@ -328,12 +381,13 @@ pub async fn pet_connect(app: AppHandle, port_name: String) -> Result<PetSnapsho
 #[tauri::command]
 pub async fn pet_disconnect(
     app: AppHandle,
-    expected_session_id: Option<u64>,
+    expected_session_id: Option<JsU64>,
 ) -> Result<PetSnapshot, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let lifecycle = app.state::<ProductSessionLifecycle>();
         let _lifecycle = lifecycle.0.lock().map_err(|_| "产品会话生命周期锁已损坏")?;
-        app.state::<PetState>().disconnect(expected_session_id)
+        app.state::<PetState>()
+            .disconnect(expected_session_id.map(Into::into))
     })
     .await
     .map_err(|error| format!("桌宠断开任务中断：{error}"))?
@@ -349,12 +403,12 @@ pub async fn pet_snapshot(app: AppHandle) -> Result<PetSnapshot, String> {
 #[tauri::command]
 pub async fn pet_command(
     app: AppHandle,
-    expected_session_id: u64,
+    expected_session_id: JsU64,
     command: String,
 ) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || {
         app.state::<PetState>()
-            .command(expected_session_id, &command)
+            .command(expected_session_id.0, &command)
     })
     .await
     .map_err(|error| format!("桌宠命令任务中断：{error}"))?
@@ -364,10 +418,10 @@ pub async fn pet_command(
 pub fn nfc_disconnect(
     nfc: State<'_, NfcState>,
     lifecycle: State<'_, ProductSessionLifecycle>,
-    expected_session_id: Option<u64>,
+    expected_session_id: Option<JsU64>,
 ) -> Result<NfcSnapshot, String> {
     let _lifecycle = lifecycle.0.lock().map_err(|_| "产品会话生命周期锁已损坏")?;
-    nfc.disconnect(expected_session_id)?;
+    nfc.disconnect(expected_session_id.map(Into::into))?;
     nfc.snapshot()
 }
 
@@ -415,11 +469,11 @@ pub async fn nfc_write_card(
 pub async fn send_text_command(
     app: AppHandle,
     command: String,
-    expected_session_id: u64,
+    expected_session_id: JsU64,
 ) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
         app.state::<AppState>()
-            .send_command(&app, &command, expected_session_id)
+            .send_command(&app, &command, expected_session_id.0)
     })
     .await
     .map_err(|error| format!("命令发送任务中断: {error}"))?
@@ -429,25 +483,46 @@ pub async fn send_text_command(
 pub async fn send_motion_target(
     app: AppHandle,
     target: MotionTargetRequest,
-    expected_session_id: u64,
+    expected_session_id: JsU64,
 ) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
         app.state::<AppState>()
-            .send_motion(&app, &target, expected_session_id)
+            .send_motion(&app, &target, expected_session_id.0)
     })
     .await
     .map_err(|error| format!("运动发送任务中断: {error}"))?
 }
 
 #[tauri::command]
+pub async fn save_motion_parameters(
+    app: AppHandle,
+    expected_session_id: JsU64,
+) -> Result<ParameterSaveOutcome, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<AppState>()
+            .save_motion_parameters(&app, expected_session_id.0)
+    })
+    .await
+    .map_err(|error| format!("参数保存任务中断: {error}"))?
+}
+
+#[tauri::command]
+pub fn cancel_save_motion_parameters(
+    state: State<'_, AppState>,
+    expected_session_id: Option<JsU64>,
+) -> Result<(), String> {
+    state.cancel_save_motion_parameters(expected_session_id.map(Into::into))
+}
+
+#[tauri::command]
 pub async fn set_telemetry(
     app: AppHandle,
     enabled: bool,
-    expected_session_id: u64,
+    expected_session_id: JsU64,
 ) -> Result<ConnectionSnapshot, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
-        state.set_telemetry(&app, enabled, expected_session_id)?;
+        state.set_telemetry(&app, enabled, expected_session_id.0)?;
         state.snapshot()
     })
     .await

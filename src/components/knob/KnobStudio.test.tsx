@@ -4,8 +4,10 @@ import recordedV5 from "../../lib/__fixtures__/knob-v5-status.json";
 import recordedV8 from "../../lib/__fixtures__/knob-v8-status.json";
 import recordedV20 from "../../lib/__fixtures__/knob-v20-status.json";
 import recordedReference from "../../lib/__fixtures__/knob-reference-modes-status.json";
-import { parseKnobTelemetry, validateKnobReferenceConfig, type KnobReferenceModeConfig } from "../../lib/knob";
+import { validateKnobReferenceConfig, type KnobReferenceModeConfig, type KnobTelemetry } from "../../lib/knob";
 import { createKnobEditor, knobEditorConflict, knobEditorDirty, knobReferenceApplyBlocked, KnobFrictionlessState, KnobModePicker, KnobOwnershipNote, KnobPwmDiagnostics, KnobReferenceEditor, KnobStudio, KnobTimingDiagnostics, KnobVoltageReadout, parseKnobMagneticPositions, reconcileKnobEditor, replaceKnobReferenceDraft, sameKnobConfig } from "./KnobStudio";
+
+const fixture = (raw: unknown): KnobTelemetry => structuredClone(raw) as KnobTelemetry;
 
 describe("SmartKnob automatic voltage UI", () => {
   it("removes the voltage limit editor from the complete settings form", () => {
@@ -18,7 +20,7 @@ describe("SmartKnob automatic voltage UI", () => {
   });
 
   it("renders real v8 telemetry without the removed config field", () => {
-    const sample = parseKnobTelemetry(recordedV8);
+    const sample = fixture(recordedV8);
     expect(sample.config.voltage_limit).toBeUndefined();
     const html = renderToStaticMarkup(<KnobVoltageReadout status={sample} />);
     expect(html).toContain("自动可用电压");
@@ -29,7 +31,7 @@ describe("SmartKnob automatic voltage UI", () => {
   });
 
   it("follows the live bus capability while the nominal reference stays unchanged", () => {
-    const sample = parseKnobTelemetry(recordedV8);
+    const sample = fixture(recordedV8);
     const nominal = sample.config.bus_voltage;
     for (const bus of [12, 9, 19.4]) {
       const html = renderToStaticMarkup(<KnobVoltageReadout status={{
@@ -43,7 +45,7 @@ describe("SmartKnob automatic voltage UI", () => {
   });
 
   it("uses available capability when effective telemetry is absent and ignores stale v8 saved limits", () => {
-    const sample = parseKnobTelemetry(recordedV8);
+    const sample = fixture(recordedV8);
     const html = renderToStaticMarkup(<KnobVoltageReadout status={{
       ...sample, config: { ...sample.config, voltage_limit: 2.35 },
       effective_voltage_limit: undefined, available_voltage_limit: 12 / Math.sqrt(3),
@@ -54,7 +56,7 @@ describe("SmartKnob automatic voltage UI", () => {
   });
 
   it("labels the legacy saved limit read-only without presenting it as automatic", () => {
-    const sample = parseKnobTelemetry(recordedV5);
+    const sample = fixture(recordedV5);
     const html = renderToStaticMarkup(<KnobVoltageReadout status={sample} />);
     expect(html).toContain(`旧固件已存上限 ${sample.config.voltage_limit?.toFixed(3)} V · 只读`);
     expect(html).not.toContain("随母线自动取最大值");
@@ -62,7 +64,7 @@ describe("SmartKnob automatic voltage UI", () => {
   });
 
   it("reports timing skips and recovery as diagnostics while active", () => {
-    const sample = parseKnobTelemetry(recordedV8);
+    const sample = fixture(recordedV8);
     const html = renderToStaticMarkup(<dl><KnobPwmDiagnostics status={{
       ...sample, state: "active", fault: "none", adc_sample_valid: false,
       sampling_restart_required: false, timing_skips: 42, sampling_recoveries: 2,
@@ -81,7 +83,7 @@ describe("SmartKnob automatic voltage UI", () => {
   });
 
   it("renders v20 fractional rates, carrier dividers and the advertised voltage utilization", () => {
-    const sample = parseKnobTelemetry(recordedV20);
+    const sample = fixture(recordedV20);
     const html = renderToStaticMarkup(<dl><KnobPwmDiagnostics status={sample} /><KnobTimingDiagnostics status={sample} /></dl>);
     expect(html).toContain("PWM 载波频率（定时器）</dt><dd>15003.75 Hz · 15k_sampling");
     expect(html).toContain("电流控制标称频率</dt><dd>3750.94 Hz · 每 4 个 PWM 周期");
@@ -93,7 +95,7 @@ describe("SmartKnob automatic voltage UI", () => {
   });
 
   it("keeps legacy integer frequency telemetry readable without inventing new capabilities", () => {
-    const sample = parseKnobTelemetry(recordedV5);
+    const sample = fixture(recordedV5);
     const html = renderToStaticMarkup(<dl><KnobPwmDiagnostics status={sample} /><KnobTimingDiagnostics status={sample} /></dl>);
     expect(html).toContain(`PWM 频率</dt><dd>${((sample.pwm_hz as number) / 1000).toFixed(1)} kHz`);
     expect(html).toContain("电流控制标称频率</dt><dd>5000.00 Hz");
@@ -106,10 +108,10 @@ describe("SmartKnob automatic voltage UI", () => {
 describe("SmartKnob editable reference modes", () => {
   const reference: KnobReferenceModeConfig = {
     bounded: true, position: 0, min_position: 0, max_position: 31,
-    width: Math.PI / 18, strength: 28, damping: .16, endstop: 1,
-    scale: .2, snap: .75, bias: 0, friction: 0, click: 0, magnetic_positions: [],
+    width: Math.PI / 18, strength: 28, damping: 0.16, endstop: 1,
+    scale: 0.2, snap: 0.75, bias: 0, friction: 0, click: 0, magnetic_positions: [],
   };
-  const renderEditor = (mode: number, config?: KnobReferenceModeConfig) => renderToStaticMarkup(<KnobReferenceEditor mode={mode} config={config} disabled={false} canRestore currentLimit={.45} onChange={() => undefined} onRestore={() => undefined} />);
+  const renderEditor = (mode: number, config?: KnobReferenceModeConfig) => renderToStaticMarkup(<KnobReferenceEditor mode={mode} config={config} disabled={false} canRestore currentLimit={0.45} onChange={() => undefined} onRestore={() => undefined} />);
 
   it("shows editable bounded geometry and gains with explicit local default restoration", () => {
     const html = renderEditor(12, reference);
@@ -149,11 +151,11 @@ describe("SmartKnob editable reference modes", () => {
   });
 
   it("replaces only the selected local entry while preserving unknown fields, other modes and the base", () => {
-    const config = { ...parseKnobTelemetry(recordedReference).config, reference_modes: { "4": { ...reference, future_extension: { keep: true } }, "8": { ...reference, magnetic_positions: [] } } };
+    const config = { ...fixture(recordedReference).config, reference_modes: { "4": { ...reference, future_extension: { keep: true } }, "8": { ...reference, magnetic_positions: [] } } };
     const editor = createKnobEditor(config);
-    const restored = { ...reference, strength: 0, scale: .0875, future_extension: { keep: false }, new_extension: true };
+    const restored = { ...reference, strength: 0, scale: 0.0875, future_extension: { keep: false }, new_extension: true };
     editor.draft = replaceKnobReferenceDraft(editor.draft, 4, restored);
-    expect(editor.draft.reference_modes?.["4"]).toMatchObject({ strength: 0, scale: .0875, future_extension: { keep: true } });
+    expect(editor.draft.reference_modes?.["4"]).toMatchObject({ strength: 0, scale: 0.0875, future_extension: { keep: true } });
     expect(editor.draft.reference_modes?.["4"]).not.toHaveProperty("new_extension");
     expect(editor.draft.reference_modes?.["8"]).toEqual(config.reference_modes["8"]);
     expect(editor.base.reference_modes?.["4"]?.strength).toBe(28);
@@ -162,12 +164,12 @@ describe("SmartKnob editable reference modes", () => {
     expect(editor.draft.reference_modes?.["4"]?.magnetic_positions).toEqual([]);
     expect(knobEditorDirty(editor)).toBe(true);
     const changedElsewhere = structuredClone(config);
-    changedElsewhere.reference_modes["8"].damping = .2;
+    changedElsewhere.reference_modes["8"].damping = 0.2;
     expect(knobEditorConflict(editor, changedElsewhere)).toBe(true);
   });
 
   it("requires idle for changed reference parameters while retaining running mode-only switches", () => {
-    const config = { ...parseKnobTelemetry(recordedReference).config, reference_modes: { "8": reference } };
+    const config = { ...fixture(recordedReference).config, reference_modes: { "8": reference } };
     const modeOnly = { ...config, mode: 12 };
     expect(knobReferenceApplyBlocked(modeOnly, config, "active")).toBe(false);
     const edited = replaceKnobReferenceDraft(config, 8, { ...reference, strength: 20 });
@@ -188,7 +190,7 @@ describe("SmartKnob editable reference modes", () => {
 
 describe("SmartKnob device-owned modes and configuration", () => {
   it("reads seventeen mode choices from the device and retains its names", () => {
-    const sample = parseKnobTelemetry(recordedReference);
+    const sample = fixture(recordedReference);
     const html = renderToStaticMarkup(<KnobModePicker status={sample} mode={16} disabled={false} onChange={() => undefined} />);
     expect(html.match(/<option /g)).toHaveLength(17);
     expect(html).toContain('value="16" selected=""');
@@ -199,18 +201,18 @@ describe("SmartKnob device-owned modes and configuration", () => {
   });
 
   it("uses four legacy mode choices when no mode list is reported", () => {
-    const sample = parseKnobTelemetry(recordedV8);
+    const sample = fixture(recordedV8);
     const html = renderToStaticMarkup(<KnobModePicker status={sample} mode={1} disabled={false} onChange={() => undefined} />);
     expect(html.match(/<option /g)).toHaveLength(4);
     expect(html).not.toContain("Frictionless");
   });
 
   it("keeps untouched nested fields and independent base while editing a mode", () => {
-    const sample = parseKnobTelemetry(recordedReference);
+    const sample = fixture(recordedReference);
     const config = { ...sample.config, future_config: { calibration: [1, 2, 3] } };
     const editor = createKnobEditor(config);
     editor.draft.mode = 16;
-    editor.draft.frictionless!.scale = .9;
+    editor.draft.frictionless!.scale = 0.9;
     expect(editor.base.mode).toBe(config.mode);
     expect(editor.base.frictionless?.scale).toBe(config.frictionless?.scale);
     expect(config.frictionless?.scale).toBe(1);
@@ -219,12 +221,12 @@ describe("SmartKnob device-owned modes and configuration", () => {
   });
 
   it("refreshes clean drafts from device config while preserving unsubmitted edits", () => {
-    const sample = parseKnobTelemetry(recordedReference);
+    const sample = fixture(recordedReference);
     const clean = createKnobEditor(sample.config);
     const changedOnDevice = { ...sample.config, mode: 16 };
     expect(reconcileKnobEditor(clean, changedOnDevice).draft.mode).toBe(16);
     const dirty = createKnobEditor(sample.config);
-    dirty.draft.current_limit = .4;
+    dirty.draft.current_limit = 0.4;
     expect(reconcileKnobEditor(dirty, changedOnDevice)).toBe(dirty);
     expect(knobEditorConflict(dirty, changedOnDevice)).toBe(true);
     expect(knobEditorConflict(dirty, sample.config)).toBe(false);
@@ -232,7 +234,7 @@ describe("SmartKnob device-owned modes and configuration", () => {
   });
 
   it("describes independence only for a confirmed zero host lease", () => {
-    const sample = parseKnobTelemetry(recordedReference);
+    const sample = fixture(recordedReference);
     const standalone = renderToStaticMarkup(<KnobOwnershipNote status={{ ...sample, host_lease_ms: 0 }} />);
     expect(standalone).toContain("设备继续保持当前运行状态");
     expect(standalone).toContain("停止力反馈");
@@ -243,8 +245,8 @@ describe("SmartKnob device-owned modes and configuration", () => {
   });
 
   it("renders device frictionless hold telemetry only for the active mode", () => {
-    const sample = parseKnobTelemetry(recordedReference);
-    const holding = { ...sample, config: { ...sample.config, mode: 16 }, frictionless: { phase: 2, reference: 10.1, correction: .012, feedforward: .025, angle_compensation: false } };
+    const sample = fixture(recordedReference);
+    const holding = { ...sample, config: { ...sample.config, mode: 16 }, frictionless: { phase: 2, reference: 10.1, correction: 0.012, feedforward: 0.025, angle_compensation: false } };
     const html = renderToStaticMarkup(<KnobFrictionlessState status={holding} />);
     expect(html).toContain("速度保持");
     expect(html).toContain("10.100 rad/s");

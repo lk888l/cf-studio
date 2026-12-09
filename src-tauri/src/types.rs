@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
+use specta::Type;
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SerialPortOption {
     pub name: String,
@@ -12,7 +13,7 @@ pub struct SerialPortOption {
     pub serial_number: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SerialConfig {
     pub mode: ConnectionRequestMode,
@@ -32,7 +33,7 @@ const fn default_baud_rate() -> u32 {
     115_200
 }
 
-#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq, Type)]
 #[serde(rename_all = "lowercase")]
 pub enum ConnectionRequestMode {
     Mock,
@@ -40,7 +41,17 @@ pub enum ConnectionRequestMode {
     Ble,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, Type)]
+#[serde(rename_all = "lowercase")]
+pub enum ConnectionMode {
+    #[default]
+    Disconnected,
+    Mock,
+    Serial,
+    Ble,
+}
+
+#[derive(Debug, Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct BluetoothDeviceOption {
     pub id: String,
@@ -49,7 +60,7 @@ pub struct BluetoothDeviceOption {
     pub rssi: Option<i16>,
 }
 
-#[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq, Type)]
 #[serde(rename_all = "lowercase")]
 pub enum ConnectionTarget {
     #[default]
@@ -57,15 +68,17 @@ pub enum ConnectionTarget {
     Remote,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ConnectionSnapshot {
-    pub mode: &'static str,
+    pub mode: ConnectionMode,
     pub connection_target: ConnectionTarget,
     pub label: String,
     /// Opaque generation token. Every newly opened device session gets a new
     /// value so delayed UI work cannot accidentally target a replacement link.
+    #[specta(type = Option<specta_typescript::Number>)]
     pub session_id: Option<u64>,
+    #[specta(type = Option<specta_typescript::Number>)]
     pub connected_at: Option<u64>,
     pub baud_rate: Option<u32>,
     pub telemetry_enabled: bool,
@@ -75,7 +88,7 @@ pub struct ConnectionSnapshot {
 impl Default for ConnectionSnapshot {
     fn default() -> Self {
         Self {
-            mode: "disconnected",
+            mode: ConnectionMode::Disconnected,
             connection_target: ConnectionTarget::Robot,
             label: "未连接".into(),
             session_id: None,
@@ -87,33 +100,50 @@ impl Default for ConnectionSnapshot {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct MotionTargetRequest {
+    #[specta(type = specta_typescript::Number)]
     pub turn: f64,
+    #[specta(type = specta_typescript::Number)]
     pub velocity: f64,
+    #[specta(type = specta_typescript::Number)]
     pub roll: f64,
+    #[specta(type = specta_typescript::Number)]
     pub height: f64,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct TelemetryFrame {
+    #[specta(type = specta_typescript::Number)]
     pub session_id: u64,
+    #[specta(type = specta_typescript::Number)]
     pub timestamp: u64,
+    #[specta(type = Option<specta_typescript::Number>)]
     pub imu_timestamp: Option<u64>,
+    #[specta(type = Option<specta_typescript::Number>)]
     pub rpm_timestamp: Option<u64>,
+    #[specta(type = specta_typescript::Number)]
     pub roll: f64,
+    #[specta(type = specta_typescript::Number)]
     pub pitch: f64,
+    #[specta(type = specta_typescript::Number)]
     pub yaw: f64,
+    #[specta(type = specta_typescript::Number)]
     pub left_rpm: f64,
+    #[specta(type = specta_typescript::Number)]
     pub right_rpm: f64,
     /// Host-known target when available. Legacy firmware does not report the
     /// actual leg height, so serial telemetry keeps this as `None`.
+    #[specta(type = Option<specta_typescript::Number>)]
     pub target_height: Option<f64>,
+    #[specta(type = Option<specta_typescript::Number>)]
     pub link_quality: Option<f64>,
+    #[specta(type = Option<specta_typescript::Number>)]
     pub battery_voltage: Option<f64>,
     /// Present in the current local firmware worktree's extended IMU line.
+    #[specta(type = Option<specta_typescript::Number>)]
     pub acceleration_norm_g: Option<f64>,
     pub acceleration_trusted: Option<bool>,
 }
@@ -139,24 +169,28 @@ impl Default for TelemetryFrame {
     }
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ConsoleEvent {
+    #[specta(type = specta_typescript::Number)]
     pub session_id: u64,
+    #[specta(type = specta_typescript::Number)]
     pub timestamp: u64,
     pub direction: &'static str,
     pub text: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct DisconnectedEvent {
+    #[specta(type = specta_typescript::Number)]
     pub session_id: u64,
+    #[specta(type = specta_typescript::Number)]
     pub timestamp: u64,
     pub reason: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct DeviceCapabilities {
     pub protocol_version: u16,

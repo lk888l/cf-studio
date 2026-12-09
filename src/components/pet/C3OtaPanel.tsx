@@ -2,8 +2,20 @@ import { useEffect, useRef, useState } from "react";
 import { Bluetooth, Upload, Wifi } from "lucide-react";
 import { LiquidGlass } from "../LiquidGlass";
 import { isTauriRuntime } from "../../lib/device";
-import { describeStatus, newerFirmware, readStatus, uploadFirmware, waitForBoot, type OtaStatus } from "../../lib/c3-ota";
-import { bleStatus, bundledFirmware, cancelBleInstall, desktopRequest, installBleFirmware, localFirmware, scanBleDevices, type BleDevice, type Firmware } from "../../lib/c3-ota-desktop";
+import { describeStatus, newerFirmware, type OtaStatus } from "../../lib/c3-ota";
+import {
+  bleStatus,
+  bundledFirmware,
+  cancelBleInstall,
+  cancelWifiInstall,
+  installBleFirmware,
+  installWifiFirmware,
+  localFirmware,
+  scanBleDevices,
+  wifiStatus,
+  type BleDevice,
+  type Firmware,
+} from "../../lib/c3-ota-desktop";
 
 export function C3OtaPanel({ onBusy }: { onBusy: (active: boolean) => void }) {
   const [transport, setTransport] = useState<"wifi" | "ble">("wifi");
@@ -11,6 +23,7 @@ export function C3OtaPanel({ onBusy }: { onBusy: (active: boolean) => void }) {
   const device = devices.find((entry) => entry.id === deviceId);
   const bluetooth = transport === "ble";
   const activeBle = useRef("");
+  const activeWifi = useRef(false);
   const [host, setHost] = useState("192.168.4.1"),
     [code, setCode] = useState("");
   const [firmware, setFirmware] = useState<Firmware | null>(null),
@@ -19,8 +32,7 @@ export function C3OtaPanel({ onBusy }: { onBusy: (active: boolean) => void }) {
     [sent, setSent] = useState(0),
     [message, setMessage] = useState(""),
     [error, setError] = useState("");
-  const generation = useRef(0),
-    working = useRef(false),
+  const working = useRef(false),
     stop = useRef(false),
     mounted = useRef(false);
   const [cancelable, setCancelable] = useState(false);
@@ -31,9 +43,9 @@ export function C3OtaPanel({ onBusy }: { onBusy: (active: boolean) => void }) {
     mounted.current = true;
     return () => {
       mounted.current = false;
-      ++generation.current;
       stop.current = true;
       if (activeBle.current) void cancelBleInstall(activeBle.current).catch(() => {});
+      if (activeWifi.current) void cancelWifiInstall().catch(() => {});
     };
   }, []);
   async function run(work: () => Promise<void>) {
@@ -71,7 +83,7 @@ export function C3OtaPanel({ onBusy }: { onBusy: (active: boolean) => void }) {
   async function statusNow() {
     await run(async () => {
       setStatus(null);
-      const result = bluetooth ? await bleStatus(deviceId) : readStatus(await desktopRequest(host)("status"));
+      const result = bluetooth ? await bleStatus(deviceId) : await wifiStatus(host);
       if (mounted.current) setStatus(result);
     });
   }
@@ -100,6 +112,9 @@ export function C3OtaPanel({ onBusy }: { onBusy: (active: boolean) => void }) {
     if (activeBle.current) {
       try { await cancelBleInstall(activeBle.current); }
       catch (e) { if (mounted.current && activeBle.current) setError(String(e)); }
+    } else if (activeWifi.current) {
+      try { await cancelWifiInstall(); }
+      catch (e) { if (mounted.current && activeWifi.current) setError(String(e)); }
     }
   }
   async function install() {
@@ -130,28 +145,35 @@ export function C3OtaPanel({ onBusy }: { onBusy: (active: boolean) => void }) {
         return;
       }
       setCancelable(true);
-      const request = desktopRequest(host),
-        image = firmware,
-        current = ++generation.current;
-      const active = () => mounted.current && current === generation.current && !stop.current;
-      const job = await uploadFirmware(
-        request,
-        code,
-        image.bytes,
-        image.info,
-        (n) => {
-          if (mounted.current) {
-            if (n === 0) setCode("");
-            setSent(n);
-            if (n === image.info.size) setCancelable(false);
-          }
-        },
-        () => !active(),
-      );
-      setCode("");
-      setMessage("固件已传输，正在等待设备重启并确认版本。");
-      const final = await waitForBoot(request, image.info.version, job, active, setStatus);
-      if (active()) setMessage("升级成功，掌机正在运行 " + final.running + "（" + final.slot + "）");
+      activeWifi.current = true;
+      try {
+        const final = await installWifiFirmware(
+          host,
+          code,
+          firmware,
+          (p) => {
+            if (!mounted.current || stop.current) return;
+            if (p.phase === "uploading") {
+              if (p.received === 0) setCode("");
+              setSent(p.received);
+              if (p.received === firmware.info.size) setCancelable(false);
+            } else {
+              setCode("");
+              setSent(p.received);
+              setCancelable(false);
+              setMessage("固件已传输，正在等待设备重启并确认版本。");
+              if (p.status) setStatus(p.status);
+            }
+          },
+          () => !mounted.current || stop.current,
+        );
+        if (mounted.current && !stop.current) {
+          setStatus(final);
+          setMessage("升级成功，掌机正在运行 " + final.running + "（" + final.slot + "）");
+        }
+      } finally {
+        activeWifi.current = false;
+      }
     });
   }
   return (

@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use serialport::{DataBits, FlowControl, Parity, StopBits};
+use specta::Type;
 use tauri::{AppHandle, Emitter};
 
 use crate::state::unix_millis;
@@ -21,24 +22,29 @@ const EVENT_INTERVAL: Duration = Duration::from_millis(20);
 const EVENTS_PER_INTERVAL: usize = 2;
 static NEXT_SESSION_ID: AtomicU64 = AtomicU64::new(1);
 
-#[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, PartialEq, Eq, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct GameBoxSnapshot {
     pub mode: GameBoxMode,
     pub label: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
     pub session_id: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
     pub connected_at: Option<u64>,
     pub identified: bool,
+    #[specta(type = specta_typescript::Number)]
     pub received_lines: u64,
     /// Complete lines omitted from the UI queue during sustained input floods.
+    #[specta(type = specta_typescript::Number)]
     pub dropped_lines: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
     pub last_activity: Option<u64>,
 }
 
-#[derive(Debug, Clone, Copy, Default, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, Serialize, PartialEq, Eq, Type)]
 #[serde(rename_all = "lowercase")]
 pub enum GameBoxMode {
     Serial,
@@ -46,7 +52,7 @@ pub enum GameBoxMode {
     Disconnected,
 }
 
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, PartialEq, Eq, Type)]
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum GameBoxFrame {
     Ready,
@@ -60,7 +66,7 @@ pub enum GameBoxFrame {
     },
 }
 
-#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq, Type)]
 #[serde(rename_all = "UPPERCASE")]
 pub enum ButtonKey {
     Up,
@@ -73,7 +79,7 @@ pub enum ButtonKey {
     Back,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq, Type)]
 #[serde(rename_all = "UPPERCASE")]
 pub enum ButtonAction {
     Pressed,
@@ -84,14 +90,18 @@ pub enum ButtonAction {
     Repeat,
 }
 
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, PartialEq, Eq, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct GameBoxEvent {
+    #[specta(type = specta_typescript::Number)]
     session_id: u64,
+    #[specta(type = specta_typescript::Number)]
     timestamp: u64,
     kind: &'static str,
     text: String,
+    #[specta(type = specta_typescript::Number)]
     received_lines: u64,
+    #[specta(type = specta_typescript::Number)]
     dropped_lines: u64,
     identified: bool,
     #[serde(skip_serializing_if = "Option::is_none")]

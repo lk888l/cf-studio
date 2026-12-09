@@ -15,14 +15,12 @@ import { useEffect, useMemo, useState } from "react";
 import {
   DEFAULT_LEG_GEOMETRY,
   FIRMWARE_LEG_LIMITS,
-  firmwareLegTravel,
+  computeLegProfile,
   firmwareServoAngle,
-  sampleLegTrajectory,
   solveLegKinematics,
-  splitTrajectory,
   trajectoryPolyline,
 } from "../../lib/leg-kinematics";
-import type { LegGeometry, Point2D } from "../../lib/leg-kinematics";
+import type { LegGeometry, LegKinematicsProfile, LegPose, Point2D, TrajectoryPoint } from "../../lib/leg-kinematics";
 import { LiquidGlass } from "../LiquidGlass";
 
 const geometryFields: Array<{
@@ -54,7 +52,7 @@ function pointLabel(point: Point2D): string {
   return `${point.x.toFixed(1)}, ${point.y.toFixed(1)}`;
 }
 
-function downloadTrajectory(points: ReturnType<typeof sampleLegTrajectory>): void {
+function downloadTrajectory(points: TrajectoryPoint[]): void {
   const rows = ["kinematics_theta_deg,servo_command_deg,wheel_x_mm,wheel_y_mm"];
   for (const point of points) rows.push(`${point.theta.toFixed(4)},${firmwareServoAngle(point.theta).toFixed(4)},${point.x.toFixed(4)},${point.y.toFixed(4)}`);
   const blob = new Blob([`${rows.join("\n")}\n`], { type: "text/csv;charset=utf-8" });
@@ -72,32 +70,45 @@ export function KinematicsPage() {
   const [playing, setPlaying] = useState(false);
   const [speed, setSpeed] = useState(36);
   const [showTrace, setShowTrace] = useState(true);
+  const [profile, setProfile] = useState<LegKinematicsProfile | null>(null);
+  const [pose, setPose] = useState<LegPose | null>(null);
 
-  const firmwareTravel = useMemo(() => firmwareLegTravel(geometry), [geometry]);
-  // Round inward to the slider's 0.1° step so the DOM value and readout agree.
-  const thetaMin = firmwareTravel
-    ? Math.ceil(firmwareTravel.minimumTheta * 10) / 10
-    : FIRMWARE_LEG_LIMITS.solverThetaMin;
-  const thetaMax = firmwareTravel
-    ? Math.floor(firmwareTravel.maximumTheta * 10) / 10
-    : FIRMWARE_LEG_LIMITS.solverThetaMax;
-  const pose = useMemo(() => solveLegKinematics(geometry, theta), [geometry, theta]);
-  const solverTrajectory = useMemo(() => sampleLegTrajectory(
-    geometry,
-    FIRMWARE_LEG_LIMITS.solverThetaMin,
-    FIRMWARE_LEG_LIMITS.solverThetaMax,
-    1,
-  ), [geometry]);
-  const trajectory = useMemo(() => sampleLegTrajectory(geometry, thetaMin, thetaMax, 0.5), [geometry, thetaMax, thetaMin]);
-  const solverTraceSegments = useMemo(() => splitTrajectory(solverTrajectory), [solverTrajectory]);
-  const traceSegments = useMemo(() => splitTrajectory(trajectory), [trajectory]);
-  const mechanismEnvelope = useMemo(
-    () => solverTrajectory.flatMap((point) => {
-      const sampledPose = solveLegKinematics(geometry, point.theta);
-      return sampledPose ? [sampledPose.anchor, sampledPose.knee, sampledPose.crank, sampledPose.wheel] : [];
-    }),
-    [geometry, solverTrajectory],
-  );
+  useEffect(() => {
+    let cancelled = false;
+    void computeLegProfile(geometry)
+      .then((next) => {
+        if (!cancelled) setProfile(next);
+      })
+      .catch(() => {
+        if (!cancelled) setProfile(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [geometry]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void solveLegKinematics(geometry, theta)
+      .then((next) => {
+        if (!cancelled) setPose(next);
+      })
+      .catch(() => {
+        if (!cancelled) setPose(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [geometry, theta]);
+
+  const firmwareTravel = profile?.firmwareTravel ?? null;
+  const thetaMin = profile?.thetaMin ?? FIRMWARE_LEG_LIMITS.solverThetaMin;
+  const thetaMax = profile?.thetaMax ?? FIRMWARE_LEG_LIMITS.solverThetaMax;
+  const solverTrajectory = profile?.solverTrajectory ?? [];
+  const trajectory = profile?.trajectory ?? [];
+  const solverTraceSegments = profile?.solverTraceSegments ?? [];
+  const traceSegments = profile?.traceSegments ?? [];
+  const mechanismEnvelope = profile?.mechanismEnvelope ?? [];
 
   const bounds = useMemo(() => {
     const points: Point2D[] = [
@@ -129,8 +140,8 @@ export function KinematicsPage() {
 
   useEffect(() => {
     setTheta((current) => Math.min(thetaMax, Math.max(thetaMin, current)));
-    if (!firmwareTravel) setPlaying(false);
-  }, [firmwareTravel, thetaMax, thetaMin]);
+    if (profile && !firmwareTravel) setPlaying(false);
+  }, [firmwareTravel, profile, thetaMax, thetaMin]);
 
   useEffect(() => {
     if (!playing) return;

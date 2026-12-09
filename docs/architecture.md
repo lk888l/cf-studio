@@ -1,12 +1,21 @@
 # 系统架构
 
-本文描述多产品上位机的长期边界。产品首页分别进入 WL1 轮腿小车和 GameBox 游戏机工作台，各自拥有协议、会话与页面。WL1 的 feature/framework 固件通过兼容适配器接入，GameBox 独立接收现有只读按键协议；后续串口、CAN 或 UDP 接入应复用对应产品的领域模型，不能把 WL1 的运动命令套用到其他产品。
+本文描述多产品上位机的长期边界。产品首页分别进入 WL1 轮腿小车、GameBox 游戏机、G431 FOC 电机、SmartKnob 旋钮、ESP32-C3 DeskPet / OTA、StickS3 无线调试与 PN532 NFC 工作台，各自拥有协议、会话与页面。WL1 的 feature/framework 固件通过兼容适配器接入，GameBox 独立接收现有只读按键协议；后续串口、CAN 或 UDP 接入应复用对应产品的领域模型，不能把 WL1 的运动命令套用到其他产品。
 
-## 首版落地状态
+## 首版落地状态与 Rust / TypeScript 边界
+
+当前工作台已完成前后端职责收口与契约统一：
+
+- **单一类型契约真源（`tauri-specta`）**：所有 Tauri commands 与 5 类事件（`device:telemetry`、`device:log`、`device:connection`、`gamebox:event`、`desktop:lifecycle`）在 `src-tauri/src/bindings.rs` 集中注册，生成 `src/bindings.ts`，并由 `typescript_bindings_are_up_to_date` 单元测试守卫漂移。前端生产代码全部通过类型化 `commands.*` / `events.*` 访问后端，不再手写 `invoke(...)` 字符串；所有硬件协议命令均已强类型化，不再使用未类型化 JSON 载荷（仅 `pet_validate_project` 接收用户导入的不可信原始 JSON）。
+- **核心协议与算法下沉至 Rust（`#![forbid(unsafe_code)]`）**：
+  - `src-tauri/crates/smartknob-core`：独立 workspace crate，承载 SmartKnob 全量遥测解析与严格字段校验、float32 边界归一化、v1/v2 参考模式差异编码、1900 字节 UTF-8 帧长预算、未知设备扩展字段保留与自动校准/启动编排；`src-tauri/src/knob.rs` 持有会话级 `last_parsed` 快照并暴露 6 个强类型命令。
+  - `src-tauri/crates/foc-drive`、`pc-monitor-core`、`pc-monitor-windows`、`serial-windows`：分别封装 G431 FOC 驱动协议、系统监控核心/Windows 采集与串口后端。
+  - `src-tauri/src/` 领域模块：`protocol.rs` / `state.rs`（WL1 协议编解码、Flash 保存事务追踪与后端 Mock）、`kinematics.rs`（WL1 五连杆腿高正逆运动学）、`gamebox.rs`（只读串口与本地 `.bin` 固件容量/向量/CRC-32 检查）、`nfc_diff.rs` / `mifare.rs` / `nfc.rs`（PN532 通信与 MIFARE dump 字节级差异）、`deskpet_model.rs` / `deskpet.rs`（DeskPet 预设、校验、PET1 二进制编码与分块上传）、`c3_ota.rs` / `c3_ble_ota.rs`（ESP32-C3 Wi-Fi/BLE OTA）、`sticks3.rs` / `sticks3_network.rs`（StickS3 类型化 Wi-Fi/BLE 扫描与 W-DAP 引擎）。
+- **React / TypeScript 展示层职责收窄**：保留页面布局、交互草稿与防抖、图表渲染及浅层 Liquid Glass 视觉效果；硬件协议解析、字节编解码、固件检验和状态机仲裁由 Rust 权威执行。
 
 当前 `0.1.0` 的 WL1 工作台已实现 Tauri 命令边界、单会话设备服务、`Transport` trait、真实串口、Rust/浏览器 Mock、Legacy ASCII 编解码、事件遥测、写入安全锁和后端命令白名单。React 端保存最多 240 个绘图样本；Rust 接收端提供字节流分行、4096 字节失步锁定、连续解析失败阈值和双遥测通道健康超时。
 
-GameBox 新增独立真实串口读取服务、八键诊断工作台、六游戏与六工具图鉴，以及本地 `.bin` 容量/向量/CRC-32 检查。原生和浏览器均可运行明确标记的无硬件演示；只有 Tauri 原生服务访问真实串口。该接口不发送任何探测或控制字节，串口与设备联调仍待实机验证，详见 [GameBox 接入指南](gamebox-integration.md)。
+GameBox 新增独立真实串口读取服务、八键诊断工作台、六游戏与六工具图鉴，以及本地 `.bin` 容量/向量/CRC-32 检查（由 Rust `gamebox_inspect_firmware` 执行）。原生和浏览器均可运行明确标记的无硬件演示；只有 Tauri 原生服务访问真实串口。该接口不发送任何探测或控制字节，串口与设备联调仍待实机验证，详见 [GameBox 接入指南](gamebox-integration.md)。
 
 真实串口 writer 与“最后一次实际进入写入临界区的已校验腿高”由 Rust 会话和读取线程共享。故障线程先清除 `alive`，再按 writer → 腿高的统一锁顺序执行安全写入；普通发送在同一 writer 临界区内二次检查 `alive`，因此排队中的非零 `R` 或 `show*-y` 不能越过故障安全帧。故障随后交给独立线程按 `sessionId` 关闭后端会话，即使 WebView 卡死或事件丢失也不影响 Rust 安全收尾。
 
@@ -22,16 +31,16 @@ GameBox 的路径为：
 
 ```text
 GameBox 页面
-  → GameBoxGateway
-  → gamebox_connect / gamebox_disconnect / gamebox_snapshot
+  → GameBoxGateway（src/bindings.ts 类型化 commands / events）
+  → gamebox_connect / gamebox_disconnect / gamebox_snapshot / gamebox_inspect_firmware
   → 独立 Rust 串口 reader（115200 8N1，只读）
   → gamebox:event + sessionId
-  → 启动标识 / BTN 解析、八键状态和日志
+  → Rust / 展示层启动标识 / BTN 解析、八键状态和日志
 ```
 
-串口字节在后端按行切分，前端将已知 `FW2` 启动文本和 `BTN` 字段映射为类型化事件，未识别文本保留作诊断。启动文本只表示匹配已知协议标记，没有身份认证或 capability 协商；端口打开、看见启动标记和最近收到事件分别表示不同事实。设备没有屏幕、ADC、I²C 结果或设置回传，因此图鉴及硬件规格属于静态源码说明，不能显示成实时设备读数。
+串口字节在后端按行切分，后端/前端将已知 `FW2` 启动文本和 `BTN` 字段映射为类型化事件，未识别文本保留作诊断。启动文本只表示匹配已知协议标记，没有身份认证或 capability 协商；端口打开、看见启动标记和最近收到事件分别表示不同事实。设备没有屏幕、ADC、I²C 结果或设置回传，因此图鉴及硬件规格属于静态源码说明，不能显示成实时设备读数。
 
-本地固件检查是独立纯数据流程：用户选择 `.bin` 后在主机检查当前应用区大小与 Cortex-M 初始向量，并计算 CRC-32；它不访问串口，也不提供升级权限。当前应用区从 `0x08000000` 开始，占 62 KiB，最后两个 1 KiB 页保留设置。未来固件包管理、分块传输与 bootloader 安装需要新增版本化能力和固件实现，当前不存在对应升级 API。
+本地固件检查是独立纯数据流程：用户选择 `.bin` 后由 Rust 在主机检查当前应用区大小与 Cortex-M 初始向量，并计算 CRC-32；它不访问串口，也不提供升级权限。当前应用区从 `0x08000000` 开始，占 62 KiB，最后两个 1 KiB 页保留设置。未来固件包管理、分块传输与 bootloader 安装需要新增版本化能力和固件实现，当前不存在对应升级 API。
 
 WL1、GameBox 与 StickS3 共用 `FirmwarePage → firmwareApi → Rust firmware/firmware_image → probe-rs` 的 ST-Link / CMSIS-DAP SWD 通道。WL1 固定 STM32F411CEU / 512 KiB，GameBox 暂定 STM32F103C8T6 / 64 KiB；StickS3 使用独立的 `auto` 目标，先通过 ARM 调试接口读取系列 ID 和容量，再由 `firmware_target.rs` 选择内置 Flash 算法，仅列出 StickS3 USB DAP 探针。自动模式按实测容量读写完整主 Flash；产品配置中的 GameBox 则只写前 62 KiB，读取完整 64 KiB，不开放整片擦除。文件离线解析与连接后的实测容量校验分开，烧录 / 擦除还核对确认时的 UID、系列和容量。全局固件任务与产品会话锁互斥，页面切换保留读取快照，操作中阻止串口重连、返回产品库和正常退出；USB 手动授权设置复用同一任务锁。读取和独立校验结束后恢复此前的核心运行状态，每次操作完成释放 USB。该通道不依赖设备串口下行命令或 bootloader。
 
@@ -50,11 +59,11 @@ WL1、GameBox 与 StickS3 共用 `FirmwarePage → firmwareApi → Rust firmware
 
 ```mermaid
 flowchart LR
-  UI[React 页面与组件] --> API[类型化 invoke / event 适配]
-  API --> CMD[Tauri commands]
-  CMD --> APP[设备服务与会话状态]
-  APP --> PROTO[命令编码 / 响应与遥测解析]
-  PROTO --> TRANSPORT[Transport 抽象]
+  UI[React 页面与组件] --> BIND[src/bindings.ts 生成契约]
+  BIND --> CMD[Tauri commands / events]
+  CMD --> APP[Rust 设备服务与会话状态]
+  APP --> CORE[协议与核心 crate: smartknob-core / foc-drive / pc-monitor-core]
+  CORE --> TRANSPORT[Transport 抽象]
   TRANSPORT --> MOCK[Mock / Replay]
   TRANSPORT --> SERIAL[Serial 115200 8N1]
   TRANSPORT -. 后续 .-> CAN[CAN]
@@ -63,26 +72,44 @@ flowchart LR
 
 ### React 展示层
 
-展示层负责页面布局、交互状态、图表和用户可理解的错误信息。普通业务功能应使用类型化 DTO 和明确操作，例如“设置腿高”；当前仅诊断与 Legacy 标定保留受限文本入口，且不能绕过设备网关和 Rust 白名单。
+展示层负责页面布局、交互状态、图表和用户可理解的错误信息。所有前后端调用通过 `src/bindings.ts` 的类型化 `commands` / `events` 进入 Rust 边界；当前仅诊断与 Legacy 标定保留受限文本入口，且不能绕过设备网关和 Rust 白名单。
 
-建议按业务功能组织，而不是按组件类型堆放：
+目录分工：
 
 ```text
 src/
-├── app/                  # 应用壳、导航、全局状态
-├── features/
-│   ├── connection/       # 端口、连接状态、设备身份
-│   ├── telemetry/        # IMU、轮速和趋势
-│   ├── tuning/           # PID、legheight 与组合运动目标
-│   ├── personalization/  # 仅属于上位机的个性化设置
-│   └── diagnostics/      # 日志、原始报文和能力视图
-├── lib/                  # Tauri 调用封装与纯工具函数
+├── bindings.ts           # tauri-specta 自动生成的强类型命令与事件契约（由漂移测试守卫）
+├── components/           # 各产品工作台 UI 与通用组件（含 LiquidGlass 视觉层）
+├── data/                 # 静态产品/参数目录与图鉴元数据
+├── lib/                  # 薄网关封装、纯展示工具与 UI 草稿编排
 └── styles/               # 设计令牌、玻璃效果和降级样式
+
+src-tauri/
+├── crates/
+│   ├── smartknob-core/   # SmartKnob 协议解析、校验、配置 diff 与启动工作流
+│   ├── foc-drive/        # G431 FOC 驱动与 PDO 通信
+│   ├── pc-monitor-core/  # 系统资源监控跨平台核心
+│   ├── pc-monitor-windows/
+│   └── serial-windows/
+└── src/
+    ├── bindings.rs       # tauri-specta 注册表与 TS 绑定导出/漂移测试
+    ├── protocol.rs       # WL1 命令编码、遥测解析与 Flash 保存解析
+    ├── state.rs          # WL1 会话状态、Mock 与 Flash 保存事务追踪
+    ├── kinematics.rs     # WL1 五连杆腿高运动学
+    ├── knob.rs           # SmartKnob 串口会话与 6 个强类型命令
+    ├── deskpet_model.rs  # DeskPet 预设、校验与 PET1 二进制编码
+    ├── deskpet.rs        # DeskPet 分块上传与设备命令
+    ├── c3_ota.rs         # ESP32-C3 Wi-Fi OTA 检查与上传
+    ├── c3_ble_ota.rs     # ESP32-C3 BLE OTA 分片传输
+    ├── sticks3.rs        # StickS3 串口协议与 Wi-Fi/BLE 类型化工作流
+    ├── sticks3_network.rs# StickS3 W-DAP 网络探测与引擎
+    ├── gamebox.rs        # GameBox 只读串口与本地 .bin 检查
+    └── nfc_diff.rs       # PN532 MIFARE dump 对比分析
 ```
 
 ### Tauri 命令边界
 
-版本化接口的每条前端调用都应有结构化输入与输出。当前 WL1 Legacy 兼容层额外保留一个受限的 `send_text_command`，其 Tauri command 负责：
+版本化接口的每条前端调用都经由 `tauri-specta` 生成的强类型 DTO 进出。当前 WL1 Legacy 兼容层额外保留一个受限的 `send_text_command`，其 Tauri command 负责：
 
 1. 检查当前连接会话与设备身份；
 2. 检查对应能力是否存在；
@@ -195,7 +222,7 @@ DeviceDescriptor
 
 界面分别提供“下发”“保存到 Flash”和上位机“档案”。WL1 下发先修改 SRAM；各参数组和自适应腿高入口的“保存到 Flash”都发送同一个 `save`，保存车上全部运动参数，不自动下发编辑草稿。设备保存与本地档案互不替代；GameBox 虽在设备内保存自身设置，上位机没有对应读写接口，本地固件检查也不代表文件已经存入设备。
 
-保存通过统一设备网关和写入安全锁，串口直连、蓝牙直连及 Mock 可用，遥控器桥接禁止。前端在发送前监听当前 `sessionId` 的 RX 日志，仅把 `save: ok` / `save: unchanged` 作为成功，处理固件拒绝、断连和 10 秒超时；发送完成本身不等于 Flash 保存完成。保存操作不自动执行 `control off/on` 或 `save recycle`。协议基线、快照字段与验证边界见[参数保存指南](parameter-flash-save.md)。
+保存通过统一设备网关和写入安全锁，串口直连、蓝牙直连及 Mock 可用，遥控器桥接禁止。Rust 端在 `state.rs` / `protocol.rs` 中追踪当前 `sessionId` 的 Flash 保存事务与 RX 应答，仅把 `save: ok` / `save: unchanged` 作为成功，处理固件拒绝、断连和 10 秒超时；发送完成本身不等于 Flash 保存完成。保存操作不自动执行 `control off/on` 或 `save recycle`。协议基线、快照字段与验证边界见[参数保存指南](parameter-flash-save.md)。
 
 ## 遥测数据流
 
@@ -242,11 +269,12 @@ DeviceDescriptor
 
 ## 测试边界
 
-- 前端：纯函数、参数表单、能力驱动显示和状态转换；
-- 协议：命令长度边界、数值格式、半包/粘包、乱码、异常行和黄金样本；
-- Transport：Mock 的延迟、超时、拔出和乱序场景；
+- 契约守卫：`src-tauri/src/bindings.rs` 的 `typescript_bindings_are_up_to_date` 确保 Rust DTO 与 `src/bindings.ts` 零漂移；
+- 前端：纯展示逻辑、参数表单、能力驱动显示和 UI 草稿状态转换；
+- 协议与算法（Rust 单元测试）：命令长度边界、数值格式、半包/粘包、乱码、异常行、SmartKnob 8 份黄金样本（v5/v8/v20/v21/v22/reference-modes）、PET1 二进制编码、五连杆运动学、MIFARE dump 差异与本地 `.bin` 固件校验；
+- Transport：Mock 的延迟、超时、拔出、回环 TCP/串口测试和乱序场景；
 - Tauri command：无能力、只读状态、范围错误和取消；
-- 硬件台架：真实串口格式、参数单位、上下限、掉线与急停恢复。
+- 硬件台架：真实串口格式、参数单位、上下限、掉线与急停恢复；
 - GameBox：真实启动文本和八键事件、只读串口、拔线重连、旧会话隔离；本地固件容量与向量异常、CRC-32；外置 Flash 与升级恢复仍属后续独立验证范围。
 
 实机测试不能被 Mock 测试替代，Mock 也不应声称证明了机械安全。

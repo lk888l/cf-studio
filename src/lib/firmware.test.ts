@@ -130,9 +130,9 @@ describe("游戏机 SWD 请求", () => {
     await firmwareApi.flash(config, image, "confirmed-hash");
     await firmwareApi.read(config);
     expect(invoke.mock.calls).toEqual([
-      ["firmware_inspect", { image }],
-      ["firmware_flash", { config, image, confirmedSha256: "confirmed-hash" }],
-      ["firmware_read", { config }],
+      ["firmware_inspect", { image }, undefined],
+      ["firmware_flash", { config, image, confirmedSha256: "confirmed-hash" }, undefined],
+      ["firmware_read", { config }, undefined],
     ]);
   });
 });
@@ -145,7 +145,7 @@ describe("USB 设置须单独确认", () => {
     expect(invoke.mock.calls.map(([command]) => command)).toEqual(["firmware_usb_support"]);
     invoke.mockResolvedValueOnce("设置完成");
     await expect(firmwareApi.installUsbSupport()).resolves.toBe("设置完成");
-    expect(invoke).toHaveBeenLastCalledWith("firmware_install_usb_support", { confirmed: true });
+    expect(invoke).toHaveBeenLastCalledWith("firmware_install_usb_support", { confirmed: true, sticks3: null }, undefined);
   });
 
   it("keeps system authorization cancellation as an error", async () => {

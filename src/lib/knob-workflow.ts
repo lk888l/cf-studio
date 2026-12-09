@@ -1,6 +1,6 @@
 import {
-  defaultKnobConfig, knobConfigureRequestError, knobCurrentLimitMax, knobEditableConfig,
-  knobMessages, knobModeCount, knobReferenceEditableKeys, knobStrengthMax, validateKnobConfig,
+  defaultKnobConfig, knobCurrentLimitMax, knobEditableConfig,
+  knobMessages, knobModeCount, knobReferenceChanged, knobReferenceEditableKeys, knobStrengthMax, validateKnobConfig,
   type KnobCalibrationOptions, type KnobConfig, type KnobFrictionlessConfig,
   type KnobOp, type KnobReferenceModeConfig, type KnobReferenceModes, type KnobTelemetry,
 } from "./knob";
@@ -121,8 +121,14 @@ export class KnobWorkflow {
     return sample;
   }
   private configError(config: KnobConfig, sample = this.view.status): string | null {
-    return validateKnobConfig(config, knobCurrentLimitMax(sample), knobStrengthMax(sample), undefined,
+    const validation = validateKnobConfig(config, knobCurrentLimitMax(sample), knobStrengthMax(sample), undefined,
       knobModeCount(sample), sample?.reference_config_version);
+    if (validation) return validation;
+    if (sample && knobReferenceChanged(config, sample.config) &&
+        sample.state !== "idle" && !(sample.state === "active" && sample.live_haptics_config === true)) {
+      return "此固件请先停机，再修改参考参数；升级固件可在线调参";
+    }
+    return null;
   }
   electricalDirty(): boolean { return !sameKnobValue(this.view.electrical, electricalFrom(this.view.editor.base)); }
   dirty(): boolean { return knobEditorDirty(this.view.editor) || this.electricalDirty() || this.legacyDrafts.size > 0; }
@@ -144,12 +150,13 @@ export class KnobWorkflow {
     const value = this.unitValue(unit, draft);
     const reverting = this.inFlight?.unit === unit && !sameKnobValue(value, this.inFlight.value);
     if (value === undefined || (sameKnobValue(value, this.unitValue(unit, base)) && !reverting)) { this.pending.delete(unit); return true; }
-    const config = this.withUnit(base, unit, value), validation = this.configError(config);
-    if (validation) { this.pending.delete(unit); this.publish({ error: validation, applyState: "editing" }); return false; }
+    const config = this.withUnit(base, unit, value);
     if (unit.startsWith("reference:") && this.view.status?.state === "active" && this.view.status.live_haptics_config !== true) {
       this.pending.delete(unit);
       this.publish({ error: "此固件需停机应用参考参数；升级固件后可运行中自动生效", applyState: "editing" }); return false;
     }
+    const validation = this.configError(config);
+    if (validation) { this.pending.delete(unit); this.publish({ error: validation, applyState: "editing" }); return false; }
     if (this.view.connected) this.pending.set(unit, { value: structuredClone(value), at: this.now() + delay });
     return true;
   }
@@ -214,7 +221,7 @@ export class KnobWorkflow {
     // It may have been replaced or withdrawn while the status read was in flight.
     if (this.pending.get(unit) !== item) return;
     const config = this.withUnit(knobEditableConfig(sample.config), unit, item.value);
-    const error = knobConfigureRequestError(config, sample);
+    const error = this.configError(config, sample);
     if (error) throw new Error(error);
     this.pending.delete(unit);
     if (!sameKnobConfig(config, knobEditableConfig(sample.config))) {
@@ -328,8 +335,8 @@ export class KnobWorkflow {
       sample = await this.waitFor(token, 5000, value => this.ready(value), "采样或母线未就绪，请检查设备");
       if (!sample.calibration.valid) {
         this.publish({ phase: "自动校准 · 保持旋钮静置" });
-        const max = Math.min(.25, sample.config.current_limit);
-        const calibrated = await this.gateway.calibrate({ current: Math.min(.16, max), max_current: max, voltage: 3 });
+        const max = Math.min(0.25, sample.config.current_limit);
+        const calibrated = await this.gateway.calibrate({ current: Math.min(0.16, max), max_current: max, voltage: 3 });
         this.check(token); this.accept(calibrated);
         if (!calibrated.ok) throw new Error(message(calibrated));
         await this.waitFor(token, 130000, value => {
@@ -372,7 +379,7 @@ export class KnobWorkflow {
       if (sample.state !== "idle") throw new Error("请先停止力反馈再应用电气设置");
       if (this.view.conflict) throw new Error("请先还原设备参数");
       const config = { ...knobEditableConfig(sample.config), ...this.view.electrical };
-      const error = knobConfigureRequestError(config, sample); if (error) throw new Error(error);
+      const error = this.configError(config, sample); if (error) throw new Error(error);
       await this.request("configure", token, config);
       this.publish({ electrical: electricalFrom(this.view.editor.base), notice: "电气设置已应用；启动时会按需要校准" });
     });

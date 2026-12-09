@@ -1,119 +1,41 @@
-import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-
+import {
+  type CardDump_Deserialize,
+  type CardKind,
+  commands,
+  type DataUnit_Deserialize,
+  type KeySource,
+  type NfcEvent_Serialize,
+  type NfcProgress,
+  type NfcSnapshot_Serialize,
+  type ReadOptions_Serialize,
+  type SectorDump_Deserialize,
+  type SectorKeyOverride,
+  type WriteOptions_Serialize,
+  type WriteReport_Deserialize,
+} from "../bindings";
 import type { SerialPortOption } from "../types";
 import { deviceGateway, isTauriRuntime } from "./device";
 
-export type CardKind = "classic1k" | "classic4k" | "ultralight" | "iso14443_4" | "unknown";
-export type KeySource = "dictionary" | "harvested" | "manual" | "none";
-
-export interface NfcSnapshot {
-  mode: "serial" | "disconnected";
-  label: string;
-  sessionId?: number;
-  connectedAt?: number;
-  firmware?: string;
-  busy: boolean;
-}
-
-export interface DataUnit {
-  index: number;
-  sector: number;
-  /** Hex payload. Absent when the block could not be read. */
-  data?: string;
-  error?: string;
-  isTrailer: boolean;
-  isManufacturer: boolean;
-}
-
-export interface SectorDump {
-  index: number;
-  firstBlock: number;
-  blockCount: number;
-  trailerBlock: number;
-  keyA?: string;
-  keyB?: string;
-  keySource: KeySource;
-  resolved: boolean;
-  /** Raw `C1C2C3` triplets, one per block. Not a permissions summary. */
-  accessSummary?: string;
-  message?: string;
-}
-
-export interface CardDump {
-  uid: string;
-  atqa: string;
-  sak: number;
-  kind: CardKind;
-  label: string;
-  /** 16 for Classic blocks, 4 for Ultralight pages. */
-  unitSize: number;
-  units: DataUnit[];
-  sectors: SectorDump[];
-  readAt: number;
-  durationMs: number;
-  unresolvedSectors: number;
-  warnings: string[];
-}
-
-export interface WriteReport {
-  uid: string;
-  blocksWritten: number;
-  blocksFailed: number;
-  /** Deliberately not written. A refusal by design, not an error. */
-  blocksSkipped: number;
-  sectorsWritten: number;
-  verified: boolean;
-  blocksVerified: number;
-  verificationFailures: string[];
-  uidMatches: boolean;
-  completeCopy: boolean;
-  manufacturerBlockWritten?: boolean;
-  durationMs: number;
-  failures: string[];
-  skips: string[];
-  warnings: string[];
-}
-
-export interface NfcProgress {
-  phase: string;
-  current: number;
-  total: number;
-  message: string;
-}
-
-export interface SectorKeyOverride {
-  sector: number;
-  key: string;
-  keyB: boolean;
-}
-
-export interface ReadOptions {
-  extraKeys: string[];
-  sectorKeys: SectorKeyOverride[];
-}
-
-export interface WriteOptions {
-  writeManufacturerBlock: boolean;
-  allowSameUid: boolean;
-  writeTrailers: boolean;
-  verify: boolean;
-  sectors: number[];
-  targetKeys: string[];
-}
+export type { CardKind, KeySource, NfcProgress, SectorKeyOverride };
+export type NfcSnapshot = NfcSnapshot_Serialize;
+export type DataUnit = DataUnit_Deserialize;
+export type SectorDump = SectorDump_Deserialize;
+export type CardDump = CardDump_Deserialize;
+export type WriteReport = WriteReport_Deserialize;
+export type ReadOptions = ReadOptions_Serialize;
+export type WriteOptions = Omit<WriteOptions_Serialize, "expectedTargetUid"> & {
+  expectedTargetUid?: string | null;
+};
 
 export type NfcEvent =
   | { type: "snapshot"; snapshot: NfcSnapshot }
   | { type: "progress"; sessionId: number; timestamp: number; progress: NfcProgress }
   | { type: "disconnected"; sessionId: number; timestamp: number; reason: string };
 
-interface BackendEvent {
-  sessionId: number;
-  timestamp: number;
+type BackendEvent = Omit<NfcEvent_Serialize, "kind"> & {
   kind: "progress" | "disconnected";
-  progress?: NfcProgress;
-  reason?: string;
-}
+};
 
 const disconnected = (): NfcSnapshot => ({
   mode: "disconnected",
@@ -329,9 +251,7 @@ export class NfcGateway {
 
   private async close(all = false): Promise<NfcSnapshot> {
     if (isTauriRuntime() && (all || this.snapshot.mode === "serial")) {
-      await invoke<NfcSnapshot>("nfc_disconnect", {
-        expectedSessionId: all ? null : this.snapshot.sessionId,
-      });
+      await commands.nfcDisconnect(all ? null : (this.snapshot.sessionId ?? null));
     }
     return this.update(disconnected());
   }
@@ -357,7 +277,7 @@ export class NfcGateway {
       await this.close();
       this.pending = [];
       try {
-        const snapshot = await invoke<NfcSnapshot>("nfc_connect", { portName });
+        const snapshot = await commands.nfcConnect(portName);
         this.update(snapshot);
         const pending = this.pending;
         this.pending = undefined;
@@ -377,13 +297,13 @@ export class NfcGateway {
 
   cancel(): Promise<void> {
     if (!isTauriRuntime()) return Promise.resolve();
-    return invoke<void>("nfc_cancel").catch(() => undefined);
+    return commands.nfcCancel().then(() => undefined).catch(() => undefined);
   }
 
   readCard(options: ReadOptions): Promise<CardDump> {
     return this.serialize(async () => {
       if (!isTauriRuntime()) throw new Error("读取卡片需要桌面应用。");
-      const dump = await invoke<CardDump>("nfc_read_card", { options });
+      const dump = await commands.nfcReadCard(options);
       this.dump = dump;
       this.report = null;
       return dump;
@@ -393,7 +313,7 @@ export class NfcGateway {
   writeCard(dump: CardDump, options: WriteOptions): Promise<WriteReport> {
     return this.serialize(async () => {
       if (!isTauriRuntime()) throw new Error("写入卡片需要桌面应用。");
-      const report = await invoke<WriteReport>("nfc_write_card", { dump, options });
+      const report = await commands.nfcWriteCard(dump, options);
       this.report = report;
       return report;
     });

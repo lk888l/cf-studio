@@ -1,12 +1,14 @@
 import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import v22 from "./__fixtures__/knob-v22-status.json";
-import { parseKnobTelemetry, type KnobOp } from "./knob";
+import type { KnobOp, KnobTelemetry } from "./knob";
 import { KnobWorkflow, selectKnobPort, type KnobWorkflowGateway } from "./knob-workflow";
 import { KnobWheelControl } from "../components/knob/KnobStudio";
 
 const wheel = { supported: true, enabled: false, mounted: true, suspended: false, ready: false, steps_per_turn: 36, reports: 0, steps: 0 };
-function packet() { return { ...structuredClone(v22), transport: "usb_otg_cdc", usb_wheel: { ...wheel } }; }
+function packet(): KnobTelemetry {
+  return { ...(structuredClone(v22) as KnobTelemetry), transport: "usb_otg_cdc", usb_wheel: { ...wheel } };
+}
 
 describe("Native USB wheel", () => {
   it("selects the composite port after USB re-enumeration", () => {
@@ -14,15 +16,8 @@ describe("Native USB wheel", () => {
     expect(selectKnobPort([port], "COM7")).toBe("COM8");
     expect(selectKnobPort([port, { ...port, name: "COM9" }])).toBe("");
   });
-  it("reads the native OTG capability while retaining older firmware", () => {
-    expect(parseKnobTelemetry(packet()).usb_wheel).toEqual(wheel);
-    expect(parseKnobTelemetry(v22).usb_wheel).toBeUndefined();
-  });
-  it.each([null, [], {}, { ...wheel, enabled: 1 }, { ...wheel, steps_per_turn: 0 }, { ...wheel, reports: -1 }, { ...wheel, steps: .5 }, { ...wheel, steps: 0x100000000 }])("rejects malformed wheel state %j", value => {
-    expect(() => parseKnobTelemetry({ ...packet(), usb_wheel: value })).toThrow("usb_wheel");
-  });
   it("offers an accessible switch with device-owned state and an upgrade hint", () => {
-    const sample = parseKnobTelemetry(packet());
+    const sample = packet();
     const render = (connected: boolean, busy = false) => renderToStaticMarkup(<KnobWheelControl status={sample} connected={connected} busy={busy} onToggle={() => undefined} />);
     expect(render(true)).toContain('aria-checked="false"');
     expect(render(true)).not.toContain('disabled=""');
@@ -31,10 +26,10 @@ describe("Native USB wheel", () => {
     expect(render(true)).toContain("每圈 36 个刻度");
     expect(render(false)).toContain('aria-checked="false"');
     expect(render(true, true)).toContain('disabled=""');
-    expect(renderToStaticMarkup(<KnobWheelControl status={parseKnobTelemetry(v22)} connected busy={false} onToggle={() => undefined} />)).toContain("请升级固件后重连");
+    expect(renderToStaticMarkup(<KnobWheelControl status={structuredClone(v22) as KnobTelemetry} connected busy={false} onToggle={() => undefined} />)).toContain("请升级固件后重连");
   });
   it("toggles while active without changing haptics, saving, or disabling the motor", async () => {
-    const sample = parseKnobTelemetry(packet()); sample.state = "active";
+    const sample = packet(); sample.state = "active";
     const before = structuredClone(sample.config);
     let connected = false;
     const calls: KnobOp[] = [];

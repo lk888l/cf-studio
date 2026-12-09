@@ -1,22 +1,29 @@
-import { Channel, invoke } from "@tauri-apps/api/core";
-import { checkHost, imageVersion, maxImageSize, readStatus, type ImageInfo, type OtaRequest } from "./c3-ota";
+import { Channel } from "@tauri-apps/api/core";
+import {
+  type BleOtaProgress,
+  type BluetoothDeviceOption_Serialize,
+  commands,
+  type WifiOtaProgress_Serialize,
+} from "../bindings";
+import { maxImageSize, type ImageInfo, type OtaStatus, type WifiOtaProgress } from "./c3-ota";
 
 export interface Firmware {
   bytes: ArrayBuffer;
   info: ImageInfo;
   label: string;
 }
+
 async function inspect(bytes: ArrayBuffer, label: string): Promise<Firmware> {
-  const version = imageVersion(new Uint8Array(bytes));
-  const digest = await crypto.subtle.digest("SHA-256", bytes);
-  const sha256 = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
-  return { bytes, label, info: { version, size: bytes.byteLength, sha256 } };
+  const info = await commands.c3OtaInspect(Array.from(new Uint8Array(bytes)));
+  return { bytes, label, info };
 }
+
 export async function localFirmware(file: File): Promise<Firmware> {
   if (!/\.bin$/i.test(file.name) || file.size > maxImageSize)
     throw Error("请选择不超过 1,984 KiB 的签名 .bin 应用镜像");
   return inspect(await file.arrayBuffer(), file.name);
 }
+
 export async function bundledFirmware(): Promise<Firmware> {
   const binaries = import.meta.glob<string>("../assets/c3-ota/firmware.bin", {
     query: "?url&inline",
@@ -43,45 +50,60 @@ export async function bundledFirmware(): Promise<Firmware> {
     throw Error("内置固件与发布清单不一致");
   return image;
 }
-export function desktopRequest(host: string): OtaRequest {
-  const address = checkHost(host);
-  return (path, token, body) =>
-    invoke("c3_ota_request", {
-      host: address,
-      path,
-      token: token ?? null,
-      bytes: body instanceof ArrayBuffer ? Array.from(new Uint8Array(body)) : null,
-      json: body && !(body instanceof ArrayBuffer) ? body : null,
-    });
+
+export const wifiStatus = (host: string): Promise<OtaStatus> => commands.c3OtaStatus(host);
+
+export const cancelWifiInstall = async (): Promise<void> => {
+  await commands.c3OtaCancel();
+};
+
+export async function installWifiFirmware(
+  host: string,
+  code: string,
+  firmware: Firmware,
+  report: (progress: WifiOtaProgress) => void,
+  canceled: () => boolean,
+): Promise<OtaStatus> {
+  if (canceled()) throw Error("已取消传输");
+  const progress = new Channel<WifiOtaProgress_Serialize>();
+  progress.onmessage = (event) => report(event);
+  return commands.c3OtaInstall(
+    host,
+    code,
+    Array.from(new Uint8Array(firmware.bytes)),
+    firmware.info,
+    progress,
+  );
 }
 
-export interface BleDevice {
-  id: string;
-  name: string;
-  address: string;
-  rssi: number | null;
-}
+export type BleDevice = BluetoothDeviceOption_Serialize;
 
-export const scanBleDevices = () => invoke<BleDevice[]>("c3_ble_scan");
-export const bleStatus = async (id: string) =>
-  readStatus(await invoke<Record<string, unknown>>("c3_ble_status", { id }));
-export const cancelBleInstall = (id: string) => invoke<void>("c3_ble_cancel", { id });
+export const scanBleDevices = (): Promise<BleDevice[]> => commands.c3BleScan();
+export const bleStatus = (id: string): Promise<OtaStatus> => commands.c3BleStatus(id);
+export const cancelBleInstall = async (id: string): Promise<void> => {
+  await commands.c3BleCancel(id);
+};
 
 export interface BleProgress {
   received: number;
   phase: "uploading" | "rebooting";
 }
 
-export async function installBleFirmware(id: string, firmware: Firmware, report: (p: BleProgress) => void, canceled: () => boolean) {
+export async function installBleFirmware(
+  id: string,
+  firmware: Firmware,
+  report: (p: BleProgress) => void,
+  canceled: () => boolean,
+): Promise<OtaStatus> {
   const imageBase64 = await new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
     reader.onerror = () => reject(reader.error ?? Error("读取固件失败"));
     reader.onload = () => resolve(String(reader.result).split(",")[1]!);
     reader.readAsDataURL(new Blob([firmware.bytes]));
   });
-  const progress = new Channel<BleProgress>();
+  const progress = new Channel<BleOtaProgress>();
   if (canceled()) throw Error("已取消传输");
-  progress.onmessage = report;
+  progress.onmessage = (event) => report(event as BleProgress);
   const { version, sha256 } = firmware.info;
-  return readStatus(await invoke<Record<string, unknown>>("c3_ble_install", { id, imageBase64, version, sha256, progress }));
+  return commands.c3BleInstall(id, imageBase64, version, sha256, progress);
 }

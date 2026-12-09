@@ -10,11 +10,12 @@
 //! readable Key B bytes are data and cannot be used for authentication.
 
 use serde::{Deserialize, Serialize};
+use specta::Type;
 
 pub const BLOCK_BYTES: usize = 16;
 pub const KEY_BYTES: usize = 6;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub enum CardKind {
     /// Explicit names rather than a case-convention rule: `Iso14443_4` under
     /// camelCase would serialise to `iso144434` and lose the separator.
@@ -274,7 +275,7 @@ pub fn decode_access_bits(trailer: &[u8]) -> Option<AccessBits> {
 
 /// Where a sector's key came from, so the UI can distinguish a confirmed
 /// dictionary hit from a value that merely sat in a trailer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub enum KeySource {
     Dictionary,
@@ -283,7 +284,7 @@ pub enum KeySource {
     None,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SectorDump {
     pub index: u8,
@@ -298,7 +299,7 @@ pub struct SectorDump {
     pub message: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct DataUnit {
     pub index: u16,
@@ -311,7 +312,7 @@ pub struct DataUnit {
     pub is_manufacturer: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct CardDump {
     pub uid: String,
@@ -323,7 +324,9 @@ pub struct CardDump {
     pub unit_size: u8,
     pub units: Vec<DataUnit>,
     pub sectors: Vec<SectorDump>,
+    #[specta(type = specta_typescript::Number)]
     pub read_at: u64,
+    #[specta(type = specta_typescript::Number)]
     pub duration_ms: u64,
     pub unresolved_sectors: u8,
     pub warnings: Vec<String>,

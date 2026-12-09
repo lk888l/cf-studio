@@ -13,6 +13,7 @@ use probe_rs::probe::{
 };
 use probe_rs::{MemoryInterface, Permissions, Session};
 use serde::{Deserialize, Serialize};
+use specta::Type;
 use tauri::{AppHandle, Manager, State};
 
 use crate::commands::ProductSessionLifecycle;
@@ -27,13 +28,15 @@ use crate::sticks3_network::NetworkDevice;
 // into 64-byte USB transactions. Keep chunks bounded for progress updates.
 const FLASH_READ_CHUNK_SIZE: usize = 16 * 1024;
 
-#[derive(Clone, Default, Serialize)]
+#[derive(Clone, Default, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct FirmwareStatus {
     pub busy: bool,
     pub stage: String,
     pub message: String,
+    #[specta(type = specta_typescript::Number)]
     pub completed: u64,
+    #[specta(type = Option<specta_typescript::Number>)]
     pub total: Option<u64>,
 }
 
@@ -93,7 +96,7 @@ impl Drop for JobGuard {
     }
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ProbeOption {
     id: String,
@@ -119,7 +122,7 @@ fn list_probes() -> Vec<ProbeListItem> {
         .collect()
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Type)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProbeConfig {
     pub probe_id: String,
@@ -134,7 +137,7 @@ pub struct ProbeConfig {
     pub protocol: DebugProtocol,
 }
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq, Type)]
 #[serde(rename_all = "lowercase")]
 pub enum DebugProtocol {
     #[default]
@@ -151,10 +154,11 @@ impl DebugProtocol {
     }
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, Type)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TargetIdentity {
     pub device_id: u32,
+    #[specta(type = specta_typescript::Number)]
     pub flash_size: usize,
     pub uid: String,
 }
@@ -185,14 +189,16 @@ impl ProbeConfig {
     }
 }
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ChipInfo {
     pub name: String,
     pub target: String,
     pub device_id: u32,
     pub revision_id: u32,
+    #[specta(type = specta_typescript::Number)]
     pub flash_start: u64,
+    #[specta(type = specta_typescript::Number)]
     pub flash_size: usize,
     pub uid: String,
     pub speed_khz: u32,
@@ -200,11 +206,12 @@ pub struct ChipInfo {
     pub protocol: DebugProtocol,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct FirmwareReport {
     pub chip: ChipInfo,
     pub message: String,
+    #[specta(type = specta_typescript::Number)]
     pub bytes: usize,
     pub sha256: Option<String>,
     pub data: Option<Vec<u8>>,
@@ -386,7 +393,8 @@ pub(crate) fn reserve(app: &AppHandle) -> Result<JobGuard, String> {
     app.state::<crate::sticks3_network::StickS3NetworkState>()
         .ensure_idle()?;
     if app.state::<crate::knob::KnobState>().snapshot()?.connected
-        || app.state::<crate::state::AppState>().snapshot()?.mode != "disconnected"
+        || app.state::<crate::state::AppState>().snapshot()?.mode
+            != crate::types::ConnectionMode::Disconnected
         || app.state::<crate::gamebox::GameBoxState>().snapshot()?.mode
             != crate::gamebox::GameBoxMode::Disconnected
         || app.state::<crate::nfc::NfcState>().snapshot()?.mode != crate::nfc::NfcMode::Disconnected

@@ -22,7 +22,7 @@ describe("关闭前保存", () => {
     expect(invoke).not.toHaveBeenCalled();
     finishSave();
     await closing;
-    expect(invoke).toHaveBeenCalledWith("desktop_complete_close", { id: 7 });
+    expect(invoke).toHaveBeenCalledWith("desktop_complete_close", { id: 7 }, undefined);
   });
 
   it("保存失败保留窗口，可在重试成功后关闭", async () => {
@@ -38,8 +38,8 @@ describe("关闭前保存", () => {
     const request = { id: 9, action: "quit" as const };
     await completeDesktopClose(request, true);
     expect(flush).not.toHaveBeenCalled();
-    expect(invoke).toHaveBeenCalledWith("desktop_complete_close", { id: 9 });
+    expect(invoke).toHaveBeenCalledWith("desktop_complete_close", { id: 9 }, undefined);
     await cancelDesktopClose(request);
-    expect(invoke).toHaveBeenLastCalledWith("desktop_cancel_close", { id: 9 });
+    expect(invoke).toHaveBeenLastCalledWith("desktop_cancel_close", { id: 9 }, undefined);
   });
 });

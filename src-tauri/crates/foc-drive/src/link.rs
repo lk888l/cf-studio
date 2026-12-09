@@ -10,7 +10,7 @@ use tokio::time::timeout;
 
 const IO_TIMEOUT: Duration = Duration::from_millis(300);
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, specta::Type)]
 pub struct Link {
     pub channel: u16,
     pub node: u8,
@@ -117,7 +117,7 @@ impl Link {
     }
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 pub struct Discovery {
     pub nodes: Vec<(u8, u8)>,
     pub ids: Vec<u16>,

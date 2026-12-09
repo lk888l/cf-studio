@@ -15,9 +15,9 @@ describe("网络 DAP 查找", () => {
   });
   it("手动 IP 查找与搜索结果核验均使用明确端口和预期身份", async () => {
     await sticks3Network.probe(" 172.18.7.163 ");
-    expect(invoke).toHaveBeenLastCalledWith("sticks3_network_probe", { host: probe.host, port: 4441, expectedSerial: null });
+    expect(invoke).toHaveBeenLastCalledWith("sticks3_network_probe", { host: probe.host, port: 4441, expectedSerial: null }, undefined);
     await sticks3Network.probe(probe.host, probe.port, probe.serial);
-    expect(invoke).toHaveBeenLastCalledWith("sticks3_network_probe", { host: probe.host, port: 4441, expectedSerial: probe.serial });
+    expect(invoke).toHaveBeenLastCalledWith("sticks3_network_probe", { host: probe.host, port: 4441, expectedSerial: probe.serial }, undefined);
   });
   it("浏览器和非法输入不触发设备请求", () => {
     for (const port of [0, 65536, 1.5, Number.NaN]) expect(() => sticks3Network.probe(probe.host, port)).toThrow();

@@ -9,6 +9,7 @@ description = "PDO master for the STM32G431 FOC CAN-FD firmware"
 anyhow = "1"
 can-transport = { version = "0.1.4", features = ["gs_usb"] }
 serde = { version = "1", features = ["derive"] }
+specta = { version = "=2.0.0-rc.29", features = ["derive"] }
 tokio = { version = "1", features = ["rt", "time", "macros", "sync"] }
 
 [dev-dependencies]

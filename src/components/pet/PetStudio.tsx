@@ -11,8 +11,8 @@ import { PetCancelled, petGateway } from "../../lib/pet";
 import { registerStorageFlusher } from "../../lib/user-storage";
 import {
   PET_ACTIONS, PET_ACTION_LABELS, PET_FRAME_BYTES, PET_HEIGHT, PET_MAX_FRAMES, PET_PRESETS, PET_WIDTH,
-  blankPetFrame, encodePetPackage, loadPetProject, makePetPreset, newPetProject,
-  petFrameBytes, petFrameCount, petFrameHex, pixelOn, savePetProject, setPetPixel, validatePetProject,
+  blankPetFrame, encodePetPackage, fetchPetPreset, loadStoredPetProject, newPetProject,
+  petFrameBytes, petFrameCount, petFrameHex, pixelOn, savePetProject, setPetPixel, validatePetProjectRemote,
 } from "../../lib/pet-model";
 import type { PetAction, PetProject, PetStyle } from "../../lib/pet-model";
 import type { SerialPortOption } from "../../types";
@@ -22,7 +22,7 @@ import { LiquidGlass } from "../LiquidGlass";
 import "./PetStudio.css";
 
 const errorText = (reason: unknown): string => reason instanceof Error ? reason.message : String(reason);
-const presetThumbnails = PET_PRESETS.map((preset) => ({ ...preset, thumbnail: makePetPreset(preset.style).actions.idle.frames[0] ?? blankPetFrame() }));
+const initialPresetThumbnails = PET_PRESETS.map((preset) => ({ ...preset, thumbnail: blankPetFrame() }));
 
 function paintCanvas(canvas: HTMLCanvasElement, frame: string): void {
   const context = canvas.getContext("2d");
@@ -68,9 +68,11 @@ function imageToFrame(image: ImageBitmap, threshold: number, invert: boolean): s
 }
 
 export function PetStudio({ onBack }: { onBack: () => void }) {
+  const storedDraftRef = useRef<PetProject | null>(loadStoredPetProject());
   const [tab, setTab] = useState<"pet" | "monitor" | "ota">("pet");
   const [otaBusy, setOtaBusy] = useState(false);
-  const [project, setProject] = useState<PetProject>(loadPetProject);
+  const [project, setProject] = useState<PetProject>(() => storedDraftRef.current ?? newPetProject());
+  const [presetThumbnails, setPresetThumbnails] = useState(initialPresetThumbnails);
   const [style, setStyle] = useState<PetStyle>(4);
   const [action, setAction] = useState<PetAction>("idle");
   const [frameIndex, setFrameIndex] = useState(0);
@@ -115,8 +117,32 @@ export function PetStudio({ onBack }: { onBack: () => void }) {
 
   useEffect(() => petGateway.subscribe(setSnapshot), []);
   useEffect(() => {
+    let cancelled = false;
+    void Promise.all(PET_PRESETS.map(async (preset) => ({
+      ...preset,
+      project: await fetchPetPreset(preset.style),
+    }))).then((loaded) => {
+      if (cancelled) return;
+      setPresetThumbnails(loaded.map((entry) => ({
+        style: entry.style,
+        name: entry.name,
+        title: entry.title,
+        description: entry.description,
+        color: entry.color,
+        thumbnail: entry.project.actions.idle.frames[0] ?? blankPetFrame(),
+      })));
+      if (!storedDraftRef.current && loaded[0]) {
+        storedDraftRef.current = loaded[0].project;
+        setProject(loaded[0].project);
+      }
+    }).catch(() => {
+      /* Offline browser mode without Tauri backend keeps blank starter project. */
+    });
+    return () => { cancelled = true; };
+  }, []);
+  useEffect(() => {
     mounted.current = true;
-    return () => { mounted.current = false; uploadCancel.current = true; imageRef.current?.close(); void savePetProject(latestProject.current); };
+    return () => { mounted.current = false; uploadCancel.current = true; void petGateway.cancelUpload().catch(() => undefined); imageRef.current?.close(); void savePetProject(latestProject.current); };
   }, []);
   useEffect(() => registerStorageFlusher(async () => {
     const current = saveGeneration.current;
@@ -175,9 +201,15 @@ export function PetStudio({ onBack }: { onBack: () => void }) {
   function loadProject(next: PetProject, nextStyle: PetStyle = 4) {
     setProject(next); setStyle(nextStyle); changeAction("idle"); setError("");
   }
-  function choosePreset(next: PetStyle) {
-    loadProject(makePetPreset(next), next);
-    setNotice("已载入样式到工作台。可以直接在设备显示，也可以继续修改像素。");
+  async function choosePreset(next: PetStyle) {
+    try {
+      const presetProject = await fetchPetPreset(next);
+      if (!mounted.current) return;
+      loadProject(presetProject, next);
+      setNotice("已载入样式到工作台。可以直接在设备显示，也可以继续修改像素。");
+    } catch (reason) {
+      if (mounted.current) setError(errorText(reason));
+    }
   }
   function addFrame(copy: boolean) {
     if (animation.frames.length >= 4 || frameCount >= PET_MAX_FRAMES) return;
@@ -231,7 +263,9 @@ export function PetStudio({ onBack }: { onBack: () => void }) {
       if (file.size > 100_000) throw new Error("工程文件过大，请选择桌宠 JSON 工程。");
       const text = await file.text();
       if (!mounted.current) throw new PetCancelled();
-      loadProject(validatePetProject(JSON.parse(text)));
+      const validated = await validatePetProjectRemote(JSON.parse(text));
+      if (!mounted.current) throw new PetCancelled();
+      loadProject(validated);
     }, `已导入 ${file.name}，可以编辑或上传到设备。`);
   }
   async function importImage(event: ChangeEvent<HTMLInputElement>) {
@@ -246,13 +280,21 @@ export function PetStudio({ onBack }: { onBack: () => void }) {
       setImageName(file.name); replaceFrame(imageToFrame(image, threshold, invertImage));
     }, "图片已等比缩放并居中到当前帧，可调整阈值或继续绘制。");
   }
-  function exportJson() {
-    try { const valid = validatePetProject(project); download(`${valid.name}.pet.json`, JSON.stringify(valid, null, 2), "application/json"); }
-    catch (reason) { setError(errorText(reason)); }
+  async function exportJson() {
+    try {
+      const valid = await validatePetProjectRemote(project);
+      download(`${valid.name}.pet.json`, JSON.stringify(valid, null, 2), "application/json");
+    } catch (reason) {
+      if (mounted.current) setError(errorText(reason));
+    }
   }
-  function exportBinary() {
-    try { const bytes = encodePetPackage(project); download(`${project.name}.pet`, bytes.buffer as ArrayBuffer, "application/octet-stream"); }
-    catch (reason) { setError(errorText(reason)); }
+  async function exportBinary() {
+    try {
+      const bytes = await encodePetPackage(project);
+      download(`${project.name}.pet`, bytes.buffer as ArrayBuffer, "application/octet-stream");
+    } catch (reason) {
+      if (mounted.current) setError(errorText(reason));
+    }
   }
   function upload() {
     uploadCancel.current = false; setUploadSaving(false);
@@ -288,7 +330,7 @@ export function PetStudio({ onBack }: { onBack: () => void }) {
       {tab === "pet" ? <>
       <div className="pet-sidebar-heading">领养一个小伙伴 <Sparkles size={14} /></div>
       <div className="pet-presets">
-        {presetThumbnails.map((preset) => <button type="button" key={preset.style} className={`pet-preset${style === preset.style ? " is-active" : ""}`} disabled={Boolean(busy)} onClick={() => choosePreset(preset.style)}>
+        {presetThumbnails.map((preset) => <button type="button" key={preset.style} className={`pet-preset${style === preset.style ? " is-active" : ""}`} disabled={Boolean(busy)} onClick={() => { void choosePreset(preset.style); }}>
           <PetPixels frame={preset.thumbnail} label={preset.title} />
           <span><strong>{preset.title}</strong><small>{preset.name}</small></span>{style === preset.style && <Check size={15} />}
         </button>)}
@@ -315,13 +357,13 @@ export function PetStudio({ onBack }: { onBack: () => void }) {
         {!tauri && <p className="pet-message">浏览器支持全部创作与预览功能；连接 USB、上传宠物请使用桌面应用。</p>}
         {error && <div className="pet-message is-error" role="alert"><span>{error}</span><button type="button" aria-label="关闭错误提示" onClick={() => setError("")}><X size={16} /></button></div>}
         {notice && <p className="pet-message is-success" role="status">{notice}</p>}
-        {busy && <div className="pet-message" role="status"><LoaderCircle size={16} className="pet-spin" /><span>{uploadSaving ? "保存到设备中" : busy}…{progress && ` ${Math.round(progress.sent / progress.total * 100)}%`}</span>{progress && !uploadSaving && <button type="button" onClick={() => { uploadCancel.current = true; }}>取消上传</button>}</div>}
+        {busy && <div className="pet-message" role="status"><LoaderCircle size={16} className="pet-spin" /><span>{uploadSaving ? "保存到设备中" : busy}…{progress && ` ${Math.round(progress.sent / progress.total * 100)}%`}</span>{progress && !uploadSaving && <button type="button" onClick={() => { uploadCancel.current = true; void petGateway.cancelUpload().catch(() => undefined); }}>取消上传</button>}</div>}
         {progress && <progress className="pet-upload-progress" value={progress.sent} max={progress.total} aria-label="宠物上传进度" />}
 
         <div className="pet-main-grid">
           <LiquidGlass as="section" variant="panel" className="pet-card pet-editor">
             <div className="pet-section-title"><div><h2><Paintbrush size={18} />像素创作台</h2><p>64 × 32 单色像素，在设备上放大 2 倍铺满屏幕。</p></div><span className="pet-count">{frameCount} / 24 帧</span></div>
-            <div className="pet-editor-meta"><label htmlFor="pet-name">宠物名称<input id="pet-name" value={project.name} maxLength={16} spellCheck={false} aria-invalid={!nameValid} aria-describedby={!nameValid ? "pet-name-error" : undefined} disabled={Boolean(busy)} onChange={(event) => { setProject((previous) => ({ ...previous, name: event.target.value })); setStyle(4); }} placeholder="最多 16 个 ASCII 字符" />{!nameValid && <small id="pet-name-error" className="pet-name-error">名称需为 1–16 个英文字母、数字或 ASCII 符号；原有草稿已保留。</small>}</label><div className="pet-file-actions"><button type="button" className="pet-button" disabled={Boolean(busy)} onClick={() => jsonInput.current?.click()}><FileUp size={14} />导入工程</button><button type="button" className="pet-button" onClick={exportJson}><Download size={14} />导出 JSON</button></div></div>
+            <div className="pet-editor-meta"><label htmlFor="pet-name">宠物名称<input id="pet-name" value={project.name} maxLength={16} spellCheck={false} aria-invalid={!nameValid} aria-describedby={!nameValid ? "pet-name-error" : undefined} disabled={Boolean(busy)} onChange={(event) => { setProject((previous) => ({ ...previous, name: event.target.value })); setStyle(4); }} placeholder="最多 16 个 ASCII 字符" />{!nameValid && <small id="pet-name-error" className="pet-name-error">名称需为 1–16 个英文字母、数字或 ASCII 符号；原有草稿已保留。</small>}</label><div className="pet-file-actions"><button type="button" className="pet-button" disabled={Boolean(busy)} onClick={() => jsonInput.current?.click()}><FileUp size={14} />导入工程</button><button type="button" className="pet-button" onClick={() => { void exportJson(); }}><Download size={14} />导出 JSON</button></div></div>
             <fieldset className="pet-actions" aria-label="动作选择">{PET_ACTIONS.map((item) => <button type="button" key={item} className={action === item ? "is-active" : ""} aria-pressed={action === item} disabled={Boolean(busy)} onClick={() => changeAction(item)}>{PET_ACTION_LABELS[item]}<small>{project.actions[item].frames.length}</small></button>)}</fieldset>
             <div className="pet-tools"><div><button type="button" className={`pet-tool${tool === "draw" ? " is-active" : ""}`} aria-pressed={tool === "draw"} onClick={() => setTool("draw")}><Paintbrush size={15} />画笔</button><button type="button" className={`pet-tool${tool === "erase" ? " is-active" : ""}`} aria-pressed={tool === "erase"} onClick={() => setTool("erase")}><Eraser size={15} />橡皮</button><button type="button" className="pet-tool" disabled={!history.length || Boolean(busy)} onClick={() => { const previous = history[history.length - 1]; if (previous) replaceFrame(previous, false); setHistory((items) => items.slice(0, -1)); }} aria-label="撤销绘制"><RotateCcw size={15} /></button></div><label><input type="checkbox" checked={grid} onChange={(event) => setGrid(event.target.checked)} />像素网格</label></div>
             <div className={`pet-canvas-wrap${grid ? " has-grid" : ""}${busy ? " is-disabled" : ""}`}>
@@ -336,7 +378,7 @@ export function PetStudio({ onBack }: { onBack: () => void }) {
           </LiquidGlass>
 
           <div className="pet-right-column">
-            <LiquidGlass as="section" variant="panel" className="pet-card pet-preview-card"><div className="pet-section-title"><div><h2><Sparkles size={18} />它在这里</h2><p>动画预览 · {PET_ACTION_LABELS[action]}</p></div><button type="button" className="pet-preview-toggle" aria-label={playing ? "暂停动画" : "播放动画"} onClick={() => setPlaying((value) => !value)}>{playing ? <Pause size={17} /> : <Play size={17} />}</button></div><div className="pet-device"><div className="pet-device-top"><span>POCKET COMPANION</span><i /></div><div className="pet-oled"><PetPixels frame={previewFrame} label={`${project.name}，${PET_ACTION_LABELS[action]}动作预览`} /></div><div className="pet-device-bottom"><span>ESP32-C3</span><span>● ● ●</span></div></div><div className="pet-preview-name"><strong>{project.name || "MyPet"}</strong><span>{animation.frames.length ? `${animation.frames.length} 帧 · ${animation.interval} ms / 帧` : `使用待机动画 · ${previewAnimation.interval} ms / 帧`}</span></div><p className="pet-preview-note">预览为当前工程像素。选择内置样式可直接显示，修改后上传为自定义宠物。</p><button type="button" className="pet-button is-primary pet-show-button" disabled={!snapshot.connected || Boolean(busy) || !nameValid} onClick={showOnDevice}><Upload size={16} />{style === 4 ? "上传并在设备显示" : "在设备显示这个样式"}</button>{style !== 4 && <button type="button" className="pet-button pet-show-button" disabled={!snapshot.connected || Boolean(busy) || !nameValid} onClick={upload}>将当前像素上传为自定义宠物</button>}<button type="button" className="pet-export-binary" onClick={exportBinary}><Download size={13} />下载 PET1 像素包 · {64 + frameCount * 256} B</button></LiquidGlass>
+            <LiquidGlass as="section" variant="panel" className="pet-card pet-preview-card"><div className="pet-section-title"><div><h2><Sparkles size={18} />它在这里</h2><p>动画预览 · {PET_ACTION_LABELS[action]}</p></div><button type="button" className="pet-preview-toggle" aria-label={playing ? "暂停动画" : "播放动画"} onClick={() => setPlaying((value) => !value)}>{playing ? <Pause size={17} /> : <Play size={17} />}</button></div><div className="pet-device"><div className="pet-device-top"><span>POCKET COMPANION</span><i /></div><div className="pet-oled"><PetPixels frame={previewFrame} label={`${project.name}，${PET_ACTION_LABELS[action]}动作预览`} /></div><div className="pet-device-bottom"><span>ESP32-C3</span><span>● ● ●</span></div></div><div className="pet-preview-name"><strong>{project.name || "MyPet"}</strong><span>{animation.frames.length ? `${animation.frames.length} 帧 · ${animation.interval} ms / 帧` : `使用待机动画 · ${previewAnimation.interval} ms / 帧`}</span></div><p className="pet-preview-note">预览为当前工程像素。选择内置样式可直接显示，修改后上传为自定义宠物。</p><button type="button" className="pet-button is-primary pet-show-button" disabled={!snapshot.connected || Boolean(busy) || !nameValid} onClick={showOnDevice}><Upload size={16} />{style === 4 ? "上传并在设备显示" : "在设备显示这个样式"}</button>{style !== 4 && <button type="button" className="pet-button pet-show-button" disabled={!snapshot.connected || Boolean(busy) || !nameValid} onClick={upload}>将当前像素上传为自定义宠物</button>}<button type="button" className="pet-export-binary" onClick={() => { void exportBinary(); }}><Download size={13} />下载 PET1 像素包 · {64 + frameCount * 256} B</button></LiquidGlass>
             <LiquidGlass as="section" variant="panel" className="pet-card pet-interaction"><div className="pet-section-title"><div><h2><Heart size={18} />陪它玩一会儿</h2><p>{snapshot.connected ? "同步触发设备上的宠物动作" : "先试试表情，连接设备后同步互动"}</p></div></div><div className="pet-interaction-grid">{PET_ACTIONS.map((item) => <button type="button" key={item} className={deviceAction === item && snapshot.connected ? "is-active" : ""} disabled={Boolean(busy)} onClick={() => trigger(item)}>{item === "sleep" ? <Moon size={18} /> : item === "happy" ? <Heart size={18} /> : item === "dance" ? <Sparkles size={18} /> : <Smile size={18} />}<span>{PET_ACTION_LABELS[item]}</span></button>)}</div><button type="button" className="pet-close-mode" disabled={!snapshot.connected || Boolean(busy)} onClick={() => { void run("退出桌宠模式", async () => { await petGateway.command("pet close"); setDeviceAction(null); }, "设备已返回主页。"); }}>退出设备桌宠模式</button></LiquidGlass>
             <LiquidGlass as="section" variant="panel" className="pet-card pet-guide"><h2><PawPrint size={17} />它会怎么回应你</h2><div><strong>确认键</strong><span>单击开心，双击喂食，长按睡觉。</span></div><div><strong>上 / 下键</strong><span>切换宠物；同时按下返回主页。</span></div><div><strong>安静陪伴</strong><span>自然呼吸、眨眼，闲置 60 秒后入睡。</span></div><p>睡眠中按任意键先唤醒。左右键控制视线；扩展 Jump 键跳舞，Function 键惊讶。</p></LiquidGlass>
           </div>

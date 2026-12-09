@@ -43,7 +43,7 @@ describe("遥控器网关能力边界", () => {
   it("传递连接对象，不自动开启遥测或发送参数", async () => {
     const gateway = new DeviceGateway();
     expect(await gateway.connect(remoteConfig)).toMatchObject({ connectionTarget: "remote", telemetryEnabled: false });
-    expect(invoke).toHaveBeenCalledWith("connect_device", { config: remoteConfig });
+    expect(invoke).toHaveBeenCalledWith("connect_device", { config: remoteConfig }, undefined);
     expect(invoke.mock.calls.map(([name]) => name)).toEqual(["disconnect_device", "connect_device"]);
   });
 
@@ -101,7 +101,7 @@ describe("遥控器网关能力边界", () => {
     await expect(gateway.sendTextCommand("anglebias 12", 1)).rejects.toThrow("会话已变化");
     await gateway.sendTextCommand("legheight 60", 2);
     await gateway.setTelemetry({ imu: true, rpm: true }, 2);
-    expect(invoke).toHaveBeenCalledWith("set_telemetry", { enabled: true, expectedSessionId: 2 });
+    expect(invoke).toHaveBeenCalledWith("set_telemetry", { enabled: true, expectedSessionId: 2 }, undefined);
   });
 
   it("旧版配置/快照缺少目标时保持直连默认值", async () => {
@@ -109,7 +109,7 @@ describe("遥控器网关能力边界", () => {
     const gateway = new DeviceGateway();
     const { connectionTarget: _target, ...legacyConfig } = remoteConfig;
     expect((await gateway.connect(legacyConfig)).connectionTarget).toBe("robot");
-    expect(invoke).toHaveBeenCalledWith("connect_device", { config: { ...legacyConfig, connectionTarget: "robot" } });
+    expect(invoke).toHaveBeenCalledWith("connect_device", { config: { ...legacyConfig, connectionTarget: "robot" } }, undefined);
   });
 
   it("遥控器只读连接不能发参数", async () => {
@@ -120,28 +120,21 @@ describe("遥控器网关能力边界", () => {
   });
 });
 
-describe("浏览器 Mock 的固件功能回执", () => {
-  it("返回 UID，且自适应腿高回执随开关变化", async () => {
-    vi.stubGlobal("window", {
-      setInterval: vi.fn(() => 1),
-      clearInterval: vi.fn(),
-    });
+describe("Mock 模式统一由 Rust 后端驱动", () => {
+  it("桌面端 Mock 连接转发给 Rust connect_device，浏览器环境拒绝伪造仿真", async () => {
+    backendSnapshot = {
+      mode: "mock", connectionTarget: "robot", sessionId: 9, label: "WL1-MOCK-01",
+      baudRate: 115200, telemetryEnabled: true, writesUnlocked: true,
+    };
     const gateway = new DeviceGateway();
-    const received: string[] = [];
-    gateway.subscribe((event) => {
-      if (event.type === "console" && event.entry.direction === "rx") received.push(event.entry.text);
-    });
-    const snapshot = await gateway.connect({ mode: "mock", baudRate: 115200, allowUnsafeWrites: true });
-    await gateway.sendTextCommand("uid", snapshot.sessionId);
-    await gateway.sendTextCommand("autoleg status", snapshot.sessionId);
-    await gateway.sendTextCommand("autoleg off", snapshot.sessionId);
-    await gateway.sendTextCommand("autoleg status", snapshot.sessionId);
-    expect(received).toEqual([
-      "uid: 0123456789ABCDEF10203040",
-      "autoleg: enabled=1 active=1",
-      "autoleg: enabled=0 active=0",
-      "autoleg: enabled=0 active=0",
-    ]);
+    const snapshot = await gateway.connect({ mode: "mock", baudRate: 115200, allowUnsafeWrites: false });
+    expect(snapshot).toMatchObject({ mode: "mock", sessionId: 9, writesUnlocked: true });
+    expect(invoke).toHaveBeenLastCalledWith("connect_device", {
+      config: { mode: "mock", connectionTarget: "robot", portName: undefined, baudRate: 115200, allowUnsafeWrites: true },
+    }, undefined);
+
+    vi.stubGlobal("window", {});
+    await expect(gateway.connect({ mode: "mock", baudRate: 115200, allowUnsafeWrites: true })).rejects.toThrow("桌面端");
   });
 });
 
@@ -152,7 +145,7 @@ describe("蓝牙设备会话", () => {
     const gateway = new DeviceGateway();
     invoke.mockResolvedValueOnce([{ id: "0:zx-d30", name: "WL1_BLE_TEST", address: "00:00:00:00:00:01", rssi: -52 }]);
     expect(await gateway.scanBluetoothDevices()).toHaveLength(1);
-    expect(invoke).toHaveBeenLastCalledWith("scan_bluetooth_devices");
+    expect(invoke).toHaveBeenLastCalledWith("scan_bluetooth_devices", undefined, undefined);
     vi.stubGlobal("window", {});
     await expect(gateway.scanBluetoothDevices()).rejects.toThrow("桌面端");
   });
@@ -162,11 +155,11 @@ describe("蓝牙设备会话", () => {
     const gateway = new DeviceGateway();
     const snapshot = await gateway.connect(config);
     expect(snapshot).toMatchObject({ mode: "ble", baudRate: undefined, writesUnlocked: true, telemetryEnabled: false });
-    expect(invoke).toHaveBeenCalledWith("connect_device", { config: { ...config, connectionTarget: "robot", portName: undefined } });
+    expect(invoke).toHaveBeenCalledWith("connect_device", { config: { ...config, connectionTarget: "robot", portName: undefined } }, undefined);
     expect(invoke).not.toHaveBeenCalledWith("set_telemetry", expect.anything());
     const target = { turn: 10, velocity: -18, roll: 0, height: 61.5 };
     await gateway.sendMotionTarget(target, 1);
-    expect(invoke).toHaveBeenLastCalledWith("send_motion_target", { target, expectedSessionId: 1 });
+    expect(invoke).toHaveBeenLastCalledWith("send_motion_target", { target, expectedSessionId: 1 }, undefined);
   });
 
   it("蓝牙连接中的断连事件锁定旧会话，重连不补发目标", async () => {
@@ -201,8 +194,7 @@ describe("蓝牙设备会话", () => {
   });
 });
 
-
-describe("Flash 保存的网关权限与 Mock", () => {
+describe("Flash 保存与自适应腿高角度中心的网关权限", () => {
   it("串口与蓝牙直连允许 save，遥控器拒绝 save，且不能绕过只读权限", async () => {
     const gateway = new DeviceGateway();
     await gateway.connect(remoteConfig);
@@ -213,7 +205,7 @@ describe("Flash 保存的网关权限与 Mock", () => {
       backendSnapshot = { ...backendSnapshot, mode, connectionTarget: "robot", writesUnlocked: true };
       await gateway.connect({ ...remoteConfig, connectionTarget: "robot", mode, bleDeviceId: "WL1" });
       await gateway.sendTextCommand("save", 1);
-      expect(invoke).toHaveBeenLastCalledWith("send_text_command", { command: "save", expectedSessionId: 1 });
+      expect(invoke).toHaveBeenLastCalledWith("send_text_command", { command: "save", expectedSessionId: 1 }, undefined);
     }
     backendSnapshot = { ...backendSnapshot, connectionTarget: "robot", writesUnlocked: false };
     await gateway.connect({ ...remoteConfig, connectionTarget: "robot", allowUnsafeWrites: false });
@@ -223,58 +215,13 @@ describe("Flash 保存的网关权限与 Mock", () => {
     expect(invoke).not.toHaveBeenCalled();
   });
 
-  it("Mock 返回真实格式且相同快照不重复写入，查询和速度目标不算持久参数", async () => {
-    vi.stubGlobal("window", { setInterval: vi.fn(() => 1), clearInterval: vi.fn() });
-    const gateway = new DeviceGateway();
-    const received: string[] = [];
-    gateway.subscribe((event) => {
-      if (event.type === "console" && event.entry.direction === "rx" && event.entry.text.startsWith("save:")) {
-        received.push(event.entry.text);
-      }
-    });
-    const connection = await gateway.connect({ mode: "mock", baudRate: 115200, allowUnsafeWrites: true });
-    const send = (command: string) => gateway.sendTextCommand(command, connection.sessionId);
-    await send("save");
-    await send("save");
-    await send("uid");
-    await send("autoleg status");
-    await gateway.sendMotionTarget({ turn: 10, velocity: 20, roll: 0, height: 61.5 }, connection.sessionId);
-    await send("save");
-    await send("anglepid -p 65");
-    await send("save");
-    await send("anglepid -p 65.0");
-    await send("save");
-    await send("autoleg off");
-    await send("save");
-    await send("legheight 55");
-    await send("save");
-    await gateway.sendMotionTarget({ turn: 0, velocity: 0, roll: 2, height: 55 }, connection.sessionId);
-    await send("save");
-    await send("save");
-    expect(received).toEqual([
-      "save: ok (all motion parameters)",
-      "save: unchanged (no flash write)",
-      "save: unchanged (no flash write)",
-      "save: ok (all motion parameters)",
-      "save: unchanged (no flash write)",
-      "save: ok (all motion parameters)",
-      "save: ok (all motion parameters)",
-      "save: ok (all motion parameters)",
-      "save: unchanged (no flash write)",
-    ]);
-    await gateway.dispose();
-  });
-});
-
-
-describe("自适应腿高角度中心的网关权限与 Mock", () => {
-  it.each(["serial", "ble"] as const)("%s 只读连接允许查询，但设置必须拥有写权限", async (mode) => {
+  it.each(["serial", "ble"] as const)("%s 只读连接允许查询 rollbias，但设置必须拥有写权限", async (mode) => {
     backendSnapshot = { ...backendSnapshot, mode, connectionTarget: "robot", writesUnlocked: false };
     const gateway = new DeviceGateway();
     await gateway.connect({ ...remoteConfig, mode, connectionTarget: "robot", bleDeviceId: "WL1", allowUnsafeWrites: false });
     invoke.mockClear();
     await gateway.sendTextCommand("rollbias", 1);
-    expect(invoke).toHaveBeenCalledExactlyOnceWith("send_text_command", { command: "rollbias", expectedSessionId: 1 });
+    expect(invoke).toHaveBeenCalledExactlyOnceWith("send_text_command", { command: "rollbias", expectedSessionId: 1 }, undefined);
     await expect(gateway.sendTextCommand("rollbias 2.5", 1)).rejects.toThrow("只读");
     expect(invoke).toHaveBeenCalledTimes(1);
 
@@ -283,7 +230,7 @@ describe("自适应腿高角度中心的网关权限与 Mock", () => {
     invoke.mockClear();
     await expect(gateway.sendTextCommand("rollbias 2.5", 1)).rejects.toThrow("会话已变化");
     await gateway.sendTextCommand("rollbias -2.5", 2);
-    expect(invoke).toHaveBeenCalledExactlyOnceWith("send_text_command", { command: "rollbias -2.5", expectedSessionId: 2 });
+    expect(invoke).toHaveBeenCalledExactlyOnceWith("send_text_command", { command: "rollbias -2.5", expectedSessionId: 2 }, undefined);
     await gateway.dispose();
   });
 
@@ -294,46 +241,6 @@ describe("自适应腿高角度中心的网关权限与 Mock", () => {
     await expect(gateway.sendTextCommand("rollbias", 1)).rejects.toThrow();
     await expect(gateway.sendTextCommand("rollbias 2.5", 1)).rejects.toThrow();
     expect(invoke).not.toHaveBeenCalled();
-    await gateway.dispose();
-  });
-
-  it("Mock 独立保存中心偏置，重复同值不写 Flash，R 帧不覆盖中心值", async () => {
-    vi.stubGlobal("window", { setInterval: vi.fn(() => 1), clearInterval: vi.fn() });
-    const gateway = new DeviceGateway();
-    const received: string[] = [];
-    gateway.subscribe((event) => {
-      if (event.type === "console" && event.entry.direction === "rx") received.push(event.entry.text);
-    });
-    const connection = await gateway.connect({ mode: "mock", baudRate: 115200, allowUnsafeWrites: true });
-    const send = (command: string) => gateway.sendTextCommand(command, connection.sessionId);
-    await send("save");
-    await send("rollbias 0");
-    await send("save");
-    await send("rollbias 2.5");
-    await send("save");
-    await send("rollbias 2.50");
-    await send("save");
-    await gateway.sendMotionTarget({ turn: 10, velocity: 20, roll: -4, height: 61.5 }, connection.sessionId);
-    await send("save");
-    await send("rollbias");
-    const centerReply = [...received].reverse().find((line) => line.startsWith("rollbias "));
-    expect(centerReply).toMatch(/^rollbias base=2\.5000 raw=[+-]?\d+\.\d{4} effective=[+-]?\d+\.\d{4}$/);
-    await send("rollbias 2.5");
-    await send("save");
-    await gateway.sendMotionTarget({ turn: -10, velocity: -20, roll: -4, height: 61.5 }, connection.sessionId);
-    await send("save");
-    await send("rollbias -2.5");
-    await send("save");
-    expect(received.filter((line) => line.startsWith("save:"))).toEqual([
-      "save: ok (all motion parameters)",
-      "save: unchanged (no flash write)",
-      "save: ok (all motion parameters)",
-      "save: unchanged (no flash write)",
-      "save: ok (all motion parameters)",
-      "save: unchanged (no flash write)",
-      "save: unchanged (no flash write)",
-      "save: ok (all motion parameters)",
-    ]);
     await gateway.dispose();
   });
 });

@@ -2,6 +2,7 @@
 //! The application remains unprivileged. Fixed, compiled-in setup scripts run
 //! through OS authorization; no frontend-supplied paths/commands are accepted.
 use serde::Serialize;
+use specta::Type;
 use tauri::{AppHandle, Manager};
 
 use crate::firmware::{reserve, FirmwareState};
@@ -26,7 +27,7 @@ const WINDOWS_SETUP: &str = include_str!("../resources/stlink/install-windows.ps
 #[cfg(any(all(target_os = "windows", target_arch = "x86_64"), test))]
 const WINDOWS_ELEVATE: &str = include_str!("../resources/stlink/elevate-windows.ps1");
 
-#[derive(Serialize)]
+#[derive(Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct UsbSupport {
     platform: &'static str,

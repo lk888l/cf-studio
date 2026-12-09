@@ -1,20 +1,30 @@
-import { invoke } from "@tauri-apps/api/core";
 import catalog from "../../src-tauri/crates/foc-drive/src/objects.csv?raw";
+import {
+  type Action,
+  commands,
+  type Discovery_Serialize as Discovery,
+  type Feedback,
+  type Link,
+  type Mode,
+  type Pdo,
+  type Phase,
+  type Service,
+  type Snapshot_Serialize as Snapshot,
+  type Target,
+  type TracePoint,
+  type TraceSource,
+} from "../bindings";
 import { isTauriRuntime } from "./device";
 
-export interface Link {
-  channel: number;
-  node: number;
-  nominal: number;
-  data: number;
-}
+export type { Action, Discovery, Feedback, Link, Mode, Pdo, Phase, Service, Snapshot, Target, TracePoint, TraceSource };
+
 export const defaultLink: Link = {
   channel: 0,
   node: 1,
   nominal: 1000000,
   data: 5000000,
 };
-export const modes = {
+export const modes: Record<Mode, string> = {
   velocity: "速度",
   torque: "力矩",
   single_turn: "单圈位置",
@@ -22,8 +32,7 @@ export const modes = {
   mit: "MIT · 浮点",
   packed_mit: "MIT · 压缩",
 };
-export type Mode = keyof typeof modes;
-export const phases = {
+export const phases: Record<Phase, string> = {
   idle: "监视中",
   await_disabled: "等待关桥反馈",
   shutdown: "准备上电",
@@ -37,85 +46,6 @@ export const phases = {
   calibrating: "校准流程中",
   unconfirmed: "关桥或映射恢复未确认",
 };
-export interface Feedback {
-  status: number;
-  fault: number;
-  position: number;
-  velocity: number;
-  id_ma: number;
-  iq_ma: number;
-  bus_mv: number;
-  torque: number;
-  temperature: number;
-  mode: number;
-  calibration: number;
-}
-export interface TracePoint {
-  seq: number;
-  time: number;
-  feedback: Feedback;
-  phase: keyof typeof phases;
-  source: "SDO" | "TPDO4";
-}
-export interface Snapshot {
-  session: number;
-  link: Link;
-  feedback: Feedback;
-  phase: keyof typeof phases;
-  mode: Mode | null;
-  sample: number;
-  age_ms: number;
-  source: "SDO" | "TPDO4";
-  error: string | null;
-  io_error: string | null;
-  reset: boolean;
-  recent: TracePoint[];
-}
-export interface Discovery {
-  nodes: [number, number][];
-  ids: number[];
-  health: string | null;
-}
-export type Target =
-  | { kind: "velocity"; rev_s: number }
-  | { kind: "torque"; permille: number }
-  | { kind: "position"; rev: number; relative: boolean }
-  | {
-      kind: "mit";
-      rev: number;
-      rev_s: number;
-      kp: number;
-      kd: number;
-      nm: number;
-    };
-export type Service =
-  | "calibrate"
-  | "slow_scan"
-  | "compensation_on"
-  | "compensation_off"
-  | "save"
-  | "restore"
-  | "reset_communication"
-  | "reboot"
-  | "reset_fault";
-export interface Pdo {
-  slot: number;
-  cob: number;
-  transmission: number;
-  timer_ms: number;
-  inhibit: number;
-  entries: number[];
-}
-export type Action =
-  | { kind: "start"; mode: Mode; period_ms: number }
-  | { kind: "target"; target: Target }
-  | { kind: "halt" | "packed"; on: boolean }
-  | { kind: "quick_stop" }
-  | { kind: "service"; command: Service }
-  | { kind: "read"; addresses: [number, number][] }
-  | { kind: "write"; index: number; sub: number; value: number }
-  | { kind: "read_pdo"; slot: number }
-  | { kind: "write_pdo"; config: Pdo };
 export type ResultOf<A extends Action> = A extends { kind: "read" }
   ? number[]
   : A extends { kind: "read_pdo" }
@@ -124,14 +54,15 @@ export type ResultOf<A extends Action> = A extends { kind: "read" }
       ? number
       : null;
 export const foc = {
-  initialize: () => (isTauriRuntime() ? invoke<void>("foc_release") : Promise.resolve()),
-  listen: (link: Link) => invoke<Discovery>("foc_listen", { link }),
-  connect: (link: Link) => invoke<Snapshot>("foc_connect", { link }),
-  snapshot: (session: number, afterSample = 0) => invoke<Snapshot>("foc_snapshot", { session, afterSample }),
+  initialize: () => (isTauriRuntime() ? commands.focRelease(null, null).then(() => undefined) : Promise.resolve()),
+  listen: (link: Link) => commands.focListen(link),
+  connect: (link: Link) => commands.focConnect(link),
+  snapshot: (session: number, afterSample = 0) => commands.focSnapshot(session, afterSample),
   action: <A extends Action>(session: number, action: A) =>
-    invoke<ResultOf<A>>("foc_action", { session, action }),
-  stop: (session: number) => invoke<void>("foc_stop", { session }),
-  release: (session: number, physicalOff = false) => invoke<void>("foc_release", { session, physicalOff }),
+    commands.focAction(session, action) as Promise<ResultOf<A>>,
+  stop: (session: number) => commands.focStop(session).then(() => undefined),
+  release: (session: number, physicalOff = false) =>
+    commands.focRelease(session, physicalOff).then(() => undefined),
 };
 
 export function traceCsv(samples: TracePoint[]) {

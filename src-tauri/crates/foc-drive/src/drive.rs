@@ -11,7 +11,7 @@ use serde::Deserialize;
 use std::time::Duration;
 use tokio::time::{sleep, Instant};
 
-#[derive(Clone, Copy, Debug, Deserialize)]
+#[derive(Clone, Copy, Debug, Deserialize, specta::Type)]
 #[serde(rename_all = "snake_case")]
 pub enum Service {
     Calibrate,

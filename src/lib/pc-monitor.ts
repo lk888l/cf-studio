@@ -1,68 +1,26 @@
-import { invoke } from "@tauri-apps/api/core";
 import { useSyncExternalStore } from "react";
+import {
+  commands,
+  type DesktopSnapshot_Serialize,
+  type GpuDevices_Serialize,
+  type MonitorConfig_Serialize,
+  type MonitorSample_Serialize,
+  type PcMonitorSnapshot_Serialize,
+  type Preferences_Serialize,
+  type ResourceUsage_Serialize,
+} from "../bindings";
 import { isTauriRuntime } from "./device";
 import { getStoredItem, registerStorageValidator, setStoredItem } from "./user-storage";
 
-export interface MonitorConfig {
-  targetIp: string;
-  gpuEnabled: boolean;
-  gpuUuid: string | null;
-  intervalMs: number;
-}
-export interface MonitorSample {
-  v: number;
-  session: string;
-  seq: number;
-  host: string;
-  cpuPct: number | null;
-  ramUsed: number;
-  ramTotal: number;
-  gpuName: string;
-  gpuPct: number | null;
-  vramUsed: number | null;
-  vramTotal: number | null;
-  gpuTempC: number | null;
-}
-export interface MonitorSnapshot {
-  running: boolean;
-  sessionId: string | null;
-  targetIp: string | null;
-  gpuEnabled: boolean;
-  gpuUuid: string | null;
-  intervalMs: number;
-  sample: MonitorSample | null;
-  ackAgeMs: number | null;
-  connected: boolean;
-  lastError: string | null;
-  samplesSent: number;
-  bytesSent: number;
+export type MonitorConfig = MonitorConfig_Serialize;
+export type MonitorSample = MonitorSample_Serialize;
+export type DesktopPreferences = Preferences_Serialize;
+export type DesktopResources = ResourceUsage_Serialize;
+export type DesktopSnapshot = DesktopSnapshot_Serialize;
+export type MonitorSnapshot = Omit<PcMonitorSnapshot_Serialize, "desktop"> & {
   desktop: DesktopSnapshot | null;
-}
-export interface DesktopPreferences {
-  startInBackground: boolean;
-  autoResume: boolean;
-  closeBehavior: "tray" | "exit";
-}
-export interface DesktopResources {
-  cpuPct: number | null;
-  memoryBytes: number | null;
-  backendCpuPct: number | null;
-  backendMemoryBytes: number | null;
-  processCount: number;
-  txBytesPerSecond: number | null;
-  packetsPerSecond: number | null;
-}
-export interface DesktopSnapshot {
-  preferences: DesktopPreferences;
-  monitorConfig: MonitorConfig | null;
-  trayAvailable: boolean;
-  resources: DesktopResources;
-  warning: string | null;
-}
-export interface MonitorDevices {
-  gpus: { uuid: string; name: string }[];
-  warning: string | null;
-}
+};
+export type MonitorDevices = GpuDevices_Serialize;
 
 const CONFIG_KEY = "wl1-studio.pc-monitor.v1";
 export const MONITOR_INTERVALS = [500, 1000, 2000] as const;
@@ -130,19 +88,19 @@ export class PcMonitorGateway {
     if (!isTauriRuntime()) return this.state;
     const revision = this.revision;
     try {
-      const next = await invoke<MonitorSnapshot>("pc_monitor_snapshot");
+      const next = await commands.pcMonitorSnapshot();
       return revision === this.revision && !this.pendingChanges ? this.publish(next) : this.state;
     } catch (reason) {
       if (revision === this.revision && !this.pendingChanges) this.publish({ ...this.state, connected: false, lastError: errorText(reason) });
       throw reason;
     }
   }
-  private change(command: string, args: Record<string, unknown> | (() => Record<string, unknown>)): Promise<MonitorSnapshot> {
+  private change(work: () => Promise<MonitorSnapshot>): Promise<MonitorSnapshot> {
     if (!isTauriRuntime()) return Promise.reject(new Error("电脑指标采集需要使用桌面应用。"));
     ++this.revision;
     ++this.pendingChanges;
     const result = this.queue.then(async () => {
-      try { return this.publish(await invoke<MonitorSnapshot>(command, typeof args === "function" ? args() : args)); }
+      try { return this.publish(await work()); }
       finally { --this.pendingChanges; }
     });
     this.queue = result.catch(() => undefined);
@@ -152,36 +110,36 @@ export class PcMonitorGateway {
     if (!validMonitorIp(config.targetIp)) return Promise.reject(new Error("请输入设备的有效 IPv4 地址。"));
     if (!MONITOR_INTERVALS.some((interval) => interval === config.intervalMs)) return Promise.reject(new Error("请选择 500、1000 或 2000 ms 的采样周期。"));
     if (config.gpuUuid !== null && !/^[\x21-\x7e]{1,96}$/.test(config.gpuUuid.trim())) return Promise.reject(new Error("显卡 UUID 无效，请重新选择显卡。"));
-    return this.change("pc_monitor_start", { config: { ...config, targetIp: config.targetIp.trim() } });
+    return this.change(() => commands.pcMonitorStart({ ...config, targetIp: config.targetIp.trim() }));
   }
   stop(): Promise<MonitorSnapshot> {
-    return this.change("pc_monitor_stop", () => ({ expectedSessionId: this.state.sessionId }));
+    return this.change(() => commands.pcMonitorStop(this.state.sessionId));
   }
-  private desktopAction(command: string, args: Record<string, unknown>, refresh: boolean): Promise<void> {
+  private desktopAction(work: () => Promise<unknown>, refresh: boolean): Promise<void> {
     if (!isTauriRuntime()) return Promise.reject(new Error("后台运行需要使用桌面应用。"));
     ++this.revision;
     ++this.pendingChanges;
     const result = this.queue.then(async () => {
       try {
-        await invoke<void>(command, args);
-        if (refresh) this.publish(await invoke<MonitorSnapshot>("pc_monitor_snapshot"));
+        await work();
+        if (refresh) this.publish(await commands.pcMonitorSnapshot());
       } finally { --this.pendingChanges; }
     });
     this.queue = result.catch(() => undefined);
     return result;
   }
   enterBackground(): Promise<void> {
-    return this.desktopAction("desktop_enter_background", {}, false);
+    return this.desktopAction(() => commands.desktopEnterBackground(), false);
   }
   savePreferences(preferences: DesktopPreferences): Promise<void> {
-    return this.desktopAction("desktop_save_preferences", { preferences }, true);
+    return this.desktopAction(() => commands.desktopSavePreferences(preferences), true);
   }
   async waitForChanges(): Promise<void> {
     await this.queue;
   }
   async devices(): Promise<MonitorDevices> {
     if (!isTauriRuntime()) return { gpus: [], warning: "桌面应用可以采集本机 CPU、内存与 NVIDIA GPU 指标。" };
-    return invoke<MonitorDevices>("pc_monitor_devices");
+    return commands.pcMonitorDevices();
   }
 }
 export const pcMonitorGateway = new PcMonitorGateway();

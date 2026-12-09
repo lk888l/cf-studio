@@ -1,0 +1,12 @@
+[package]
+name = "smartknob-core"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Protocol validation, capability negotiation, and workflow state machine for SmartKnob ESP32-S3"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+specta = { version = "=2.0.0-rc.29", features = ["derive"] }
+specta-typescript = "0.0.16"
