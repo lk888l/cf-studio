@@ -75,7 +75,7 @@ export function FirmwarePage({ product, connected, connectionBusy, onBusyChange,
   const rows = useMemo(() => flashRows(dump?.data ?? [], page), [dump, page]);
   const pages = Math.ceil((dump?.data.length ?? 0) / FLASH_PAGE_SIZE);
   const progress = status.total ? Math.min(100, Math.floor(status.completed / status.total * 100)) : undefined;
-  const imageError = inspectionError ?? (summary ? firmwareImageRangeError(summary, size) : null);
+  const imageError = inspectionError ?? (summary ? firmwareImageRangeError(summary, target) : null);
 
   useEffect(() => { onBusyChange(busy); }, [busy, onBusyChange]);
 

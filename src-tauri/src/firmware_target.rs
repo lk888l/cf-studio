@@ -154,6 +154,28 @@ mod tests {
     }
 
     #[test]
+    fn gamebox_application_ends_on_an_f1_erase_and_program_boundary() {
+        use crate::firmware_image::FLASH_START;
+
+        let chip = Chip::Stm32f103c8t6;
+        let target = ResolvedTarget::fixed(chip).probe_target().unwrap();
+        let raw = target
+            .flash_algorithms
+            .iter()
+            .find(|algo| algo.name == "stm32f10x_128")
+            .unwrap();
+        let algo = FlashAlgorithm::assemble_from_raw_with_core(raw, &target.cores[0].name, &target)
+            .unwrap();
+        let settings_start = FLASH_START + chip.program_size() as u64;
+        let sector = algo.sector_info(settings_start - 1).unwrap();
+        let page = algo.page_info(settings_start - 1).unwrap();
+        assert_eq!(sector.size, 1024);
+        assert_eq!(sector.base_address + sector.size, settings_start);
+        assert_eq!(page.size, 1024);
+        assert_eq!(page.base_address + u64::from(page.size), settings_start);
+    }
+
+    #[test]
     fn other_capacities_and_families_keep_the_builtin_algorithms() {
         let registry = Registry::from_builtin_families();
         for (id, size) in [

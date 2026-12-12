@@ -31,6 +31,57 @@ mod tests {
         serde_json::from_str(raw).unwrap()
     }
 
+    #[test]
+    fn detent_limits_do_not_replace_configured_values() {
+        let mut wire = base_packet();
+        wire["detent_limits"] = json!({
+            "speed": 26.5, "current_limit": 0.35, "strength_limit": 24, "damping_floor": 0.015
+        });
+        let sample = parse_knob_telemetry(wire.clone()).unwrap().telemetry;
+        let limits = sample.detent_limits.unwrap();
+        assert_eq!(limits.current_limit, 0.35);
+        assert_eq!(sample.config.current_limit, 0.8);
+        assert_eq!(sample.config.strength, 10.0);
+        wire["detent_limits"]["strength_limit"] = json!(-1);
+        assert!(parse_knob_telemetry(wire).is_err());
+    }
+
+    #[test]
+    fn fault_context_is_optional_and_independent_of_current_trip() {
+        let mut wire = base_packet();
+        wire["state"] = json!("fault");
+        wire["fault"] = json!("calibration_alignment_unstable");
+        wire["calibration_report"] = json!({
+            "stage":"failed", "passed":false, "error":"calibration_alignment_unstable"
+        });
+        let old = parse_knob_telemetry(wire.clone()).unwrap().telemetry;
+        assert_eq!(old.fault_from, None);
+        assert_eq!(old.calibration_report.unwrap().mechanical_range, None);
+        assert_eq!(knob_error_message(&old.fault), "校准对齐时转子未停稳");
+
+        wire["fault_from"] = json!("align");
+        wire["fault_motion"] = json!({"angle":1.25,"velocity":0.1,"velocity_fast":-1.1});
+        wire["calibration_report"]["mechanical_range"] = json!(0.012);
+        wire["calibration_report"]["mechanical_range_limit"] = json!(0.0035);
+        let sample = parse_knob_telemetry(wire.clone()).unwrap().telemetry;
+        assert_eq!(sample.fault_from, Some(KnobRunState::Align));
+        assert_eq!(sample.fault_motion.unwrap().velocity_fast, -1.1);
+        let report = sample.calibration_report.unwrap();
+        assert_eq!(report.mechanical_range, Some(0.012));
+        assert_eq!(report.mechanical_range_limit, Some(0.0035));
+
+        for (path, value) in [
+            ("/fault_from", json!("fault")),
+            ("/state", json!("active")),
+            ("/calibration_report/mechanical_range", json!(-0.01)),
+            ("/calibration_report/mechanical_range_limit", json!(0)),
+        ] {
+            let mut invalid = wire.clone();
+            *invalid.pointer_mut(path).unwrap() = value;
+            assert!(parse_knob_telemetry(invalid).is_err());
+        }
+    }
+
     fn base_packet() -> Value {
         let mut cfg = serde_json::to_value(default_knob_config()).unwrap();
         cfg["voltage_limit"] = json!(2.35);
@@ -210,7 +261,11 @@ mod tests {
         assert!(w.mounted);
         assert!(!w.suspended);
         assert!(!w.ready);
-        assert_eq!(w.steps_per_turn, 36);
+        assert_eq!(w.steps_per_turn, 36.0);
+        let serialized = serde_json::to_value(&w).unwrap();
+        assert!(serialized.get("output_mode").is_none());
+        assert!(serialized.get("touchpad_units_per_turn").is_none());
+        assert!(knob_wheel_gain_bounds(Some(&w)).is_err());
         assert_eq!(w.reports, 0);
         assert_eq!(w.steps, 0);
 
@@ -219,10 +274,13 @@ mod tests {
             ("enabled", json!(1)),
             ("mounted", json!("yes")),
             ("steps_per_turn", json!(0)),
-            ("steps_per_turn", json!(36.5)),
             ("reports", json!(-1)),
             ("steps", json!(0.5)),
             ("steps", json!(0x1_0000_0000_u64)),
+            ("output_mode", json!("mouse")),
+            ("output_mode", json!(null)),
+            ("touchpad_units_per_turn", json!("4320")),
+            ("touchpad_units_per_turn", json!(0)),
         ] {
             let mut mutated = valid_wheel.clone();
             mutated[field] = bad_val;
@@ -235,6 +293,151 @@ mod tests {
             assert!(
                 parse_knob_telemetry(pkt).unwrap_err().contains("usb_wheel"),
                 "expected usb_wheel validation error"
+            );
+        }
+    }
+
+    #[test]
+    fn wheel_speed_capabilities_accept_fractional_ticks_and_legacy_packets() {
+        let mut packet = parse_json(V22_STATUS);
+        for multiplier in [1, 120] {
+            for gain in [0.1, 0.125, 1.0, 10.0] {
+                packet["usb_wheel"] = json!({
+                    "supported":true, "enabled":false, "mounted":true, "suspended":false, "ready":false,
+                    "steps_per_turn":36.0 * gain, "reports":12, "steps":1440,
+                    "high_resolution_supported":true, "resolution_multiplier":multiplier,
+                    "gain":gain, "gain_min":0.1, "gain_max":10
+                });
+                let parsed = parse_knob_telemetry(packet.clone()).unwrap().telemetry;
+                let wheel = parsed.usb_wheel.unwrap();
+                assert_eq!(wheel.steps_per_turn, 36.0 * gain);
+                assert_eq!(wheel.steps, 1440);
+                assert_eq!(wheel.resolution_multiplier, Some(multiplier));
+                assert_eq!(knob_wheel_gain_bounds(Some(&wheel)).unwrap(), (0.1, 10.0));
+            }
+        }
+        let complete = packet.clone();
+        for field in [
+            "high_resolution_supported",
+            "resolution_multiplier",
+            "gain",
+            "gain_min",
+            "gain_max",
+        ] {
+            let mut partial = complete.clone();
+            partial["usb_wheel"].as_object_mut().unwrap().remove(field);
+            let parsed = parse_knob_telemetry(partial).unwrap().telemetry;
+            assert!(knob_wheel_gain_bounds(parsed.usb_wheel.as_ref()).is_err());
+        }
+        for (field, invalid) in [
+            ("high_resolution_supported", json!(1)),
+            ("resolution_multiplier", json!(2)),
+            ("resolution_multiplier", json!(120.5)),
+            ("gain", json!(null)),
+            ("gain", json!("1")),
+            ("gain", json!(0.099)),
+            ("gain", json!(10.001)),
+            ("gain_min", json!(0)),
+            ("gain_max", json!(11)),
+            ("gain_max", json!(0.1)),
+            ("steps_per_turn", json!(36)),
+        ] {
+            let mut invalid_packet = complete.clone();
+            invalid_packet["usb_wheel"][field] = invalid;
+            assert!(
+                parse_knob_telemetry(invalid_packet)
+                    .unwrap_err()
+                    .contains("usb_wheel"),
+                "{field}"
+            );
+        }
+        for gain in [
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            0.0,
+            0.099,
+            10.001,
+        ] {
+            assert!(validate_knob_wheel_gain(gain).is_err());
+        }
+        for gain in [0.1, 0.125, 1.0, 10.0] {
+            assert!(validate_knob_wheel_gain(gain).is_ok());
+        }
+        for invalid in [
+            json!({}),
+            json!({"gain": null}),
+            json!({"gain": "1"}),
+            json!({"gain":1,"enabled":true}),
+        ] {
+            assert!(serde_json::from_value::<KnobWheelConfig>(invalid).is_err());
+        }
+    }
+
+    #[test]
+    fn v27_negotiated_scroll_route_survives_parse_and_ipc_serialization() {
+        let mut packet = base_packet();
+        // Both routes can report the same wheel multiplier and touchpad mapping.
+        for (mode, expected) in [
+            ("touchpad", KnobWheelOutputMode::Touchpad),
+            ("wheel", KnobWheelOutputMode::Wheel),
+        ] {
+            packet["usb_wheel"] = json!({
+                "supported":true, "enabled":true, "mounted":true, "suspended":false, "ready":true,
+                "steps_per_turn":44.4375, "reports":12, "steps":1440,
+                "high_resolution_supported":true, "resolution_multiplier":120,
+                "gain":1.234375, "gain_min":0.1, "gain_max":10,
+                "output_mode":mode, "touchpad_units_per_turn":5332.5
+            });
+            let sample = parse_knob_telemetry(packet.clone()).unwrap().telemetry;
+            let wheel = sample.usb_wheel.as_ref().unwrap();
+            assert_eq!(wheel.output_mode, Some(expected));
+            assert_eq!(wheel.touchpad_units_per_turn, Some(5332.5));
+            assert_eq!(knob_wheel_gain_bounds(Some(wheel)).unwrap(), (0.1, 10.0));
+            let ipc = serde_json::to_value(sample).unwrap();
+            assert_eq!(ipc["usb_wheel"]["output_mode"], mode);
+            assert_eq!(ipc["usb_wheel"]["touchpad_units_per_turn"], 5332.5);
+        }
+    }
+
+    #[test]
+    fn v25_recorded_wheel_gain_preserves_float32_fields_and_normalizes_input_bounds() {
+        // Unmodified full device replies: first-v25.json and wheel-protocol.json snapshots[0].
+        for (raw, gain) in [
+            (
+                include_str!("../../../../src/lib/__fixtures__/knob-v25-status.json"),
+                1.0,
+            ),
+            (
+                include_str!("../../../../src/lib/__fixtures__/knob-v25-wheel-min-status.json"),
+                fround(0.1),
+            ),
+        ] {
+            let wire = parse_json(raw);
+            let parsed = parse_knob_telemetry(wire.clone()).unwrap();
+            let sample = parsed.telemetry;
+            let wheel = sample.usb_wheel.as_ref().unwrap();
+            assert_eq!(sample.firmware.as_deref(), Some("dma-v25-smooth-wheel"));
+            assert_eq!(sample.state, KnobRunState::Fault);
+            assert_eq!(sample.fault, "encoder_crc");
+            assert_eq!(sample.duty, [0.0, 0.0, 0.0]);
+            assert!(!wheel.enabled);
+            assert_eq!(wheel.resolution_multiplier, Some(120));
+            assert_eq!(wheel.gain, Some(gain));
+            assert_eq!(wheel.gain_min, Some(fround(0.1)));
+            assert!(wheel.gain_min.unwrap() > 0.1);
+            assert_eq!(wheel.gain_max, Some(10.0));
+            assert_eq!(
+                wheel.steps_per_turn,
+                wire["usb_wheel"]["steps_per_turn"].as_f64().unwrap()
+            );
+            let (min, max) = knob_wheel_gain_bounds(Some(wheel)).unwrap();
+            assert_eq!((min, max), (0.1, 10.0));
+            assert!((min..=max).contains(&0.1));
+            assert_eq!(parsed.wire_config, wire["config"]);
+            assert_eq!(
+                serde_json::to_value(&sample.calibration).unwrap(),
+                wire["calibration"]
             );
         }
     }
@@ -549,6 +752,8 @@ mod tests {
                     passed: !self.calibration_fails,
                     cancelled: None,
                     elapsed_s: None,
+                    mechanical_range: None,
+                    mechanical_range_limit: None,
                     extra: Default::default(),
                 });
                 self.calibrating = false;

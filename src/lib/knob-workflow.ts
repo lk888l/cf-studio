@@ -1,8 +1,8 @@
 import {
-  defaultKnobConfig, knobCurrentLimitMax, knobEditableConfig,
+  defaultKnobConfig, knobCurrentLimitMax, knobEditableConfig, knobWheelCapability, validateKnobWheelGain,
   knobMessages, knobModeCount, knobReferenceChanged, knobReferenceEditableKeys, knobStrengthMax, validateKnobConfig,
   type KnobCalibrationOptions, type KnobConfig, type KnobFrictionlessConfig,
-  type KnobOp, type KnobReferenceModeConfig, type KnobReferenceModes, type KnobTelemetry,
+  type KnobOp, type KnobReferenceModeConfig, type KnobReferenceModes, type KnobTelemetry, type KnobWheelConfig,
 } from "./knob";
 import type { SerialPortOption } from "../types";
 
@@ -52,12 +52,16 @@ export function selectKnobPort(ports: SerialPortOption[], selected = ""): string
 export interface KnobWorkflowGateway {
   connect(port: string): Promise<void>; disconnect(): Promise<void>; isConnected(): boolean;
   request(op: KnobOp, config?: KnobConfig): Promise<KnobTelemetry>;
+  configureWheel(wheel: KnobWheelConfig): Promise<KnobTelemetry>;
   calibrate(options: KnobCalibrationOptions): Promise<KnobTelemetry>;
   referenceDefaults(): Promise<KnobReferenceModes>;
 }
+export interface KnobWheelEditor {
+  draft: number; dirty: boolean; state: "synced" | "editing" | "pending" | "applied" | "failed"; error: string;
+}
 export interface KnobWorkflowView {
   connected: boolean; busy: boolean; sending: boolean; status: KnobTelemetry | null;
-  editor: KnobEditor; electrical: ElectricalDraft; conflict: boolean;
+  editor: KnobEditor; electrical: ElectricalDraft; conflict: boolean; wheelEditor: KnobWheelEditor;
   applyState: "editing" | "pending" | "applied" | "failed";
   phase: string; error: string; notice: string;
 }
@@ -72,6 +76,7 @@ export class KnobWorkflow {
     connected: false, busy: false, sending: false, status: null,
     editor: createKnobEditor(defaultKnobConfig), electrical: electricalFrom(defaultKnobConfig),
     conflict: false, applyState: "applied", phase: "", error: "", notice: "",
+    wheelEditor: { draft: Number.NaN, dirty: false, state: "synced", error: "" },
   };
   private listeners = new Set<() => void>();
   private tail: Promise<unknown> = Promise.resolve();
@@ -106,6 +111,10 @@ export class KnobWorkflow {
     const conflict = !fresh && !sent && changed && (knobEditorDirty(editor) || electricDirty || this.legacyDrafts.size > 0);
     if (conflict) { this.pending.clear(); clearTimeout(this.timer); }
     this.publish({ status: sample, connected: true,
+      ...(sample.state === "fault" ? { notice: "" } : {}),
+      wheelEditor: this.view.wheelEditor.dirty ? this.view.wheelEditor : {
+        draft: knobWheelCapability(sample)?.gain ?? Number.NaN, dirty: false, state: "synced", error: "",
+      },
       editor: fresh ? createKnobEditor(sample.config) : sent ? acknowledgeKnobEditor(editor, sent, sample.config, submitted) : conflict || !changed ? editor : createKnobEditor(sample.config),
       electrical: fresh || !electricDirty ? electricalFrom(sample.config) : this.view.electrical,
       conflict: fresh ? false : conflict || this.view.conflict,
@@ -259,7 +268,9 @@ export class KnobWorkflow {
   private cancel() {
     ++this.epoch; this.cancellation.abort(); this.cancellation = new AbortController();
     clearTimeout(this.timer); this.pending.clear();
-    this.publish({ busy: false, sending: false, phase: "" });
+    this.publish({ busy: false, sending: false, phase: "",
+      ...(this.view.wheelEditor.state === "pending" ? { wheelEditor: { ...this.view.wheelEditor, state: "failed" as const, error: "操作已取消，滚动速度结果未确认；请重新读取设备状态" } } : {}),
+    });
   }
   async disconnect() {
     this.cancel(); this.legacyDrafts.clear(); this.publish({ connected: false });
@@ -334,7 +345,7 @@ export class KnobWorkflow {
       this.publish({ phase: "等待采样就绪" });
       sample = await this.waitFor(token, 5000, value => this.ready(value), "采样或母线未就绪，请检查设备");
       if (!sample.calibration.valid) {
-        this.publish({ phase: "自动校准 · 保持旋钮静置" });
+        this.publish({ phase: "自动校准中，请松开旋钮。等到显示「力反馈运行中」再转动。" });
         const max = Math.min(0.25, sample.config.current_limit);
         const calibrated = await this.gateway.calibrate({ current: Math.min(0.16, max), max_current: max, voltage: 3 });
         this.check(token); this.accept(calibrated);
@@ -372,6 +383,38 @@ export class KnobWorkflow {
       if (op === "save") this.publish({ notice: "设备配置和校准已保存；重新上电仍等待启动" });
     });
   }
+  editWheelGain(gain: number) {
+    this.publish({ wheelEditor: { draft: gain, dirty: true, state: "editing", error: "" } });
+  }
+  applyWheel() {
+    const gain = this.view.wheelEditor.draft;
+    return this.operation(async token => {
+      try {
+        if (!this.view.connected || !this.gateway.isConnected()) throw new Error("请先连接旋钮，滚动速度尚未确认");
+        const capability = knobWheelCapability(this.view.status);
+        if (!capability) throw new Error("当前固件未提供完整有效的 USB 滚轮速度能力，请升级固件后重连");
+        const error = validateKnobWheelGain(gain, capability.min, capability.max);
+        if (error) throw new Error(error);
+        this.publish({ wheelEditor: { ...this.view.wheelEditor, dirty: true, state: "pending", error: "" } });
+        // Separate from motor configuration/flush/save, including while active.
+        const sample = await this.gateway.configureWheel({ gain }); this.check(token);
+        this.accept(sample);
+        if (!sample.ok) throw new Error(message(sample));
+        const actual = knobWheelCapability(sample);
+        // Firmware may round float32 values when serializing JSON.
+        if (!actual || Math.abs(actual.gain - gain) > 0.000001 * Math.max(1, Math.abs(gain))) {
+          throw new Error("设备未确认请求的滚动速度，已保留输入；请检查设备回报后重试");
+        }
+        const unchanged = Object.is(this.view.wheelEditor.draft, gain);
+        this.publish({ wheelEditor: unchanged
+          ? { draft: actual.gain, dirty: false, state: "applied", error: "" }
+          : { ...this.view.wheelEditor, state: "editing", error: "" } });
+      } catch (error) {
+        if (token !== this.epoch || error instanceof Cancelled) return;
+        this.publish({ connected: this.gateway.isConnected(), wheelEditor: { ...this.view.wheelEditor, dirty: true, state: "failed", error: `滚动速度未确认：${errorText(error)}` } });
+      }
+    });
+  }
   apply() { return this.operation(token => this.flush(token)); }
   applyElectrical() {
     return this.operation(async token => {
@@ -380,8 +423,10 @@ export class KnobWorkflow {
       if (this.view.conflict) throw new Error("请先还原设备参数");
       const config = { ...knobEditableConfig(sample.config), ...this.view.electrical };
       const error = this.configError(config, sample); if (error) throw new Error(error);
-      await this.request("configure", token, config);
-      this.publish({ electrical: electricalFrom(this.view.editor.base), notice: "电气设置已应用；启动时会按需要校准" });
+      const applied = await this.request("configure", token, config);
+      this.publish({ electrical: electricalFrom(this.view.editor.base), notice: applied.calibration.valid
+        ? "电气设置已应用，电角度校准仍有效"
+        : "电气设置已应用。下次一键启动会进行校准，请先松开旋钮。" });
     });
   }
   restore() {

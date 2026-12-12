@@ -5,8 +5,8 @@ use serde_json::{json, Map, Value};
 
 use crate::types::{
     KnobCalibrationOptions, KnobConfig, KnobDetentPeak, KnobFrictionlessConfig,
-    KnobReferenceModeConfig, KnobReferenceModes, KnobRunState, KnobTelemetry, ParsedKnobTelemetry,
-    MAX_KNOB_CURRENT, MAX_KNOB_STRENGTH, MAX_REQUEST_BYTES,
+    KnobReferenceModeConfig, KnobReferenceModes, KnobRunState, KnobTelemetry, KnobUsbWheel,
+    ParsedKnobTelemetry, MAX_KNOB_CURRENT, MAX_KNOB_STRENGTH, MAX_REQUEST_BYTES,
 };
 
 const MAX_SAFE_INT_U64: u64 = 9_007_199_254_740_991;
@@ -268,6 +268,7 @@ pub fn knob_error_message(code: &str) -> &str {
         "calibration_current_tracking" => "校准电流未跟随目标，请检查采样相序、增益和电流 PI",
         "calibration_motion_mismatch_7pp" => "校准运动与 7 极对数不符，请检查相序和磁铁",
         "alignment_unstable" => "对齐未稳定",
+        "calibration_alignment_unstable" => "校准对齐时转子未停稳",
         "calibrate_first" => "请先完成电机校准",
         "disable_before_save" => "停机后才能保存",
         "disable_before_electrical_config" => "请先停机，再修改电气参数",
@@ -989,13 +990,22 @@ fn validate_optional_knob_telemetry(r: &Map<String, Value>) -> Result<(), String
                 )?;
             }
         }
-        if let Some(elapsed) = cal.get("elapsed_s") {
-            telemetry_number(
-                Some(elapsed),
-                &format!("{field}.elapsed_s"),
-                0.0,
+        for key in ["elapsed_s", "mechanical_range"] {
+            if let Some(value) = cal.get(key) {
+                telemetry_number(
+                    Some(value),
+                    &format!("{field}.{key}"),
+                    0.0,
+                    f64::INFINITY,
+                    false,
+                )?;
+            }
+        }
+        if let Some(limit) = cal.get("mechanical_range_limit") {
+            telemetry_positive(
+                Some(limit),
+                &format!("{field}.mechanical_range_limit"),
                 f64::INFINITY,
-                false,
             )?;
         }
         for key in [
@@ -1224,6 +1234,33 @@ fn validate_optional_knob_telemetry(r: &Map<String, Value>) -> Result<(), String
             }
         }
     }
+    if let Some(value) = r.get("detent_limits") {
+        let limits = telemetry_object(Some(value), "detent_limits")?;
+        for (key, max) in [
+            ("speed", f64::INFINITY),
+            ("current_limit", MAX_KNOB_CURRENT),
+            ("strength_limit", MAX_KNOB_STRENGTH),
+            ("damping_floor", 0.5),
+        ] {
+            telemetry_number(
+                limits.get(key),
+                &format!("detent_limits.{key}"),
+                0.0,
+                max,
+                false,
+            )?;
+        }
+    }
+    if let Some(from) = r.get("fault_from") {
+        if r.get("state").and_then(Value::as_str) != Some("fault")
+            || !matches!(
+                from.as_str(),
+                Some("idle" | "offsets" | "align" | "sweep" | "settle" | "active")
+            )
+        {
+            return Err("无效遥测：fault_from".into());
+        }
+    }
     if let Some(v) = r.get("fault_motion") {
         let motion = telemetry_object(Some(v), "fault_motion")?;
         for key in ["angle", "velocity", "velocity_fast"] {
@@ -1337,6 +1374,33 @@ fn validate_optional_knob_telemetry(r: &Map<String, Value>) -> Result<(), String
     Ok(())
 }
 
+pub fn validate_knob_wheel_gain(gain: f64) -> Result<(), String> {
+    if !gain.is_finite() || !(0.1..=10.0).contains(&gain) {
+        return Err("滚动速度倍率须为 0.1–10 的有限数值".into());
+    }
+    Ok(())
+}
+
+pub fn knob_wheel_gain_bounds(wheel: Option<&KnobUsbWheel>) -> Result<(f64, f64), String> {
+    if let Some(w) = wheel {
+        if let (Some(gain), Some(min), Some(max)) = (w.gain, w.gain_min, w.gain_max) {
+            if w.supported
+                && w.high_resolution_supported == Some(true)
+                && matches!(w.resolution_multiplier, Some(1 | 120))
+                && [gain, min, max]
+                    .into_iter()
+                    .all(|v| validate_knob_wheel_gain(v).is_ok())
+                && min <= gain
+                && gain <= max
+                && (w.steps_per_turn - 36.0 * gain).abs() <= 0.0001
+            {
+                return Ok((to_fixed_6(min), to_fixed_6(max)));
+            }
+        }
+    }
+    Err("当前固件未提供完整有效的 USB 滚轮速度能力，请升级固件后重连".into())
+}
+
 pub fn parse_knob_telemetry(value: Value) -> Result<ParsedKnobTelemetry, String> {
     let Some(r) = value.as_object() else {
         return Err("旋钮回复不是 JSON 对象".into());
@@ -1361,15 +1425,65 @@ pub fn parse_knob_telemetry(value: Value) -> Result<ParsedKnobTelemetry, String>
                 return Err(format!("无效遥测：usb_wheel.{key}"));
             }
         }
-        for key in ["steps_per_turn", "reports", "steps"] {
-            let min = if key == "steps_per_turn" { 1.0 } else { 0.0 };
+        telemetry_number(
+            wheel.get("steps_per_turn"),
+            "usb_wheel.steps_per_turn",
+            f64::MIN_POSITIVE,
+            f64::from(u32::MAX),
+            false,
+        )?;
+        for key in ["reports", "steps"] {
             telemetry_number(
                 wheel.get(key),
                 &format!("usb_wheel.{key}"),
-                min,
+                0.0,
                 f64::from(u32::MAX),
                 true,
             )?;
+        }
+        if wheel
+            .get("high_resolution_supported")
+            .is_some_and(|v| !v.is_boolean())
+        {
+            return Err("无效遥测：usb_wheel.high_resolution_supported".into());
+        }
+        if wheel
+            .get("resolution_multiplier")
+            .is_some_and(|v| !matches!(v.as_u64(), Some(1 | 120)))
+        {
+            return Err("无效遥测：usb_wheel.resolution_multiplier".into());
+        }
+        if wheel
+            .get("output_mode")
+            .is_some_and(|v| !matches!(v.as_str(), Some("touchpad" | "wheel")))
+        {
+            return Err("无效遥测：usb_wheel.output_mode".into());
+        }
+        if let Some(units) = wheel.get("touchpad_units_per_turn") {
+            telemetry_number(
+                Some(units),
+                "usb_wheel.touchpad_units_per_turn",
+                432.0,
+                43200.0,
+                false,
+            )?;
+        }
+        for key in ["gain", "gain_min", "gain_max"] {
+            if let Some(value) = wheel.get(key) {
+                telemetry_number(Some(value), &format!("usb_wheel.{key}"), 0.1, 10.0, false)?;
+            }
+        }
+        if let (Some(gain), Some(min), Some(max)) = (
+            wheel.get("gain").and_then(Value::as_f64),
+            wheel.get("gain_min").and_then(Value::as_f64),
+            wheel.get("gain_max").and_then(Value::as_f64),
+        ) {
+            if min > gain
+                || gain > max
+                || (wheel["steps_per_turn"].as_f64().unwrap() - 36.0 * gain).abs() > 0.0001
+            {
+                return Err("无效遥测：usb_wheel 倍率范围或每圈传统刻度不一致".into());
+            }
         }
     }
     validate_optional_knob_telemetry(r)?;

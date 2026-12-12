@@ -122,6 +122,25 @@ fn list_probes() -> Vec<ProbeListItem> {
         .collect()
 }
 
+fn select_usb_probe(probes: Vec<ProbeListItem>, id: &str) -> Result<DebugProbeInfo, String> {
+    let mut matches = probes
+        .into_iter()
+        .map(|item| item.info)
+        .filter(|info| probe_id(info) == id);
+    let mut info = matches
+        .next()
+        .ok_or_else(|| format!("未找到所选 USB 烧录器 {id}，请确认已连接后刷新"))?;
+    if matches.next().is_some() {
+        return Err(format!(
+            "多个 USB 烧录器的标识 {id} 相同，无法区分；请只连接一个匹配探针后刷新"
+        ));
+    }
+    // In probe-rs a missing selector serial is a wildcard. The trailing ':' in
+    // our ID means only an absent/empty serial, even when open() enumerates again.
+    info.serial_number.get_or_insert_with(String::new);
+    Ok(info)
+}
+
 #[derive(Deserialize, Type)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProbeConfig {
@@ -306,18 +325,15 @@ fn attach(config: &ProbeConfig) -> Result<(Session, ChipInfo), String> {
     let mut probe = if let Some(network) = &config.network {
         crate::sticks3_network::open_probe(network)?
     } else {
-        let matches: Vec<_> = list_probes()
-            .into_iter()
-            .filter(|item| probe_id(&item.info) == config.probe_id)
-            .collect();
-        if matches.len() != 1 {
-            return Err("所选烧录器已拔出或存在重复序列号；请只连接一个匹配探针后刷新。StickS3 需要保持 USB DAP 开启".into());
-        }
-        matches[0].info.open().map_err(|error| {
+        let info = select_usb_probe(list_probes(), &config.probe_id)?;
+        info.open().map_err(|error| {
             format!(
-            "{}。请检查 USB 权限，并关闭占用探针的 OpenOCD / IDE；StickS3 使用 CMSIS-DAP / WinUSB",
-            detailed_error("无法打开烧录器", error)
-        )
+                "{}。请关闭占用探针的其他烧录工具或 IDE，并检查对应的 USB 驱动和权限",
+                detailed_error(
+                    &format!("无法打开 {}（{}）", info.identifier, config.probe_id),
+                    error
+                )
+            )
         })?
     };
     probe
@@ -801,6 +817,37 @@ pub async fn firmware_flash(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opening_a_serialless_probe_must_not_match_a_numbered_probe() {
+        use probe_rs::probe::DebugProbeSelector;
+
+        let stlink = |serial: Option<&str>| {
+            ProbeListItem::accessible(DebugProbeInfo::new(
+                "ST-Link V2",
+                0x0483,
+                0x3748,
+                serial.map(str::to_owned),
+                &StLinkFactory,
+                None,
+                false,
+            ))
+        };
+        let anonymous = stlink(None);
+        let numbered = stlink(Some("fixture"));
+        let id = probe_id(&anonymous.info);
+        let probes = vec![numbered.clone(), anonymous.clone()];
+        let selected = select_usb_probe(probes.clone(), &id).unwrap();
+        let selector = DebugProbeSelector::from(&selected);
+        assert!(selector.matches_probe(&anonymous.info));
+        assert!(!selector.matches_probe(&numbered.info));
+        assert_eq!(
+            select_usb_probe(probes, &probe_id(&numbered.info)).unwrap(),
+            numbered.info
+        );
+        assert!(select_usb_probe(vec![numbered], &id).is_err());
+        assert!(select_usb_probe(vec![anonymous, stlink(Some(""))], &id).is_err());
+    }
 
     #[test]
     fn refuses_wrong_identity_and_capacity_before_operations() {

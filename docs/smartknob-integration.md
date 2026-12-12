@@ -1,6 +1,65 @@
 # SmartKnob 智能力反馈旋钮接入
 
-## 2026-11-13：v24 原生 USB 鼠标滚轮
+## 2026-12-12 · v30 快转和校准提示
+
+使用 `dma-v30-detents` 的 `ekf_ff` 时，设备通过可选的 `detent_limits` 提供挡内电流、弹力和阻尼的速度限制。界面按设备已确认的配置计算显示值。快转时参数输入框保留用户设置，当前挡内限制单独显示。全局高速暂停期间设备继续跟踪档位，减速后自动恢复。
+
+- 连接支持上述字段的设备后，旧模式的「清晰 36 档」预设采用 10° 档距、24 A/rad、阻尼 0.007 和切换点 0.58。连接本身不会改参数。没有这些字段时沿用 20、0.003 和 0.55。参考模式的独立设置不受预设影响。
+- 在带实时测压的 v30 设备上修改名义母线不会使已接受的校准失效。应用电气设置后，界面以设备回复的 `calibration.valid` 提示下次启动是否需要校准。校准期间请松开旋钮，等显示「力反馈运行中」再转动。新校准完成后的一键启动仍按原流程保存一次。
+- 红色提示保留本次锁存故障码。固件提供 `fault_from` 和 `fault_motion` 时，同时显示停机前状态和两种速度估计。若故障为 `calibration_alignment_unstable`，且本次报告包含 `mechanical_range` 和 `mechanical_range_limit`，界面将机械角波动及限值换算为度。界面下方的最近校准记录可在清除故障后继续显示，不能据此判断当前停机原因。
+- 如果在运行时出现 `encoder_loss_of_track`，请先记录停机前转速和磁铁状态，待静止并确认编码器读数恢复后再清除故障。软件不会自动清除、重启或覆盖已接受的校准。
+
+在 COM8 上通过 Windows Release 界面验证了连接、名义电压从 19.4 V 改为 12 V、应用「清晰 36 档」、一键启动、三次触觉点击、停机和断开。设备报告的已接受校准和质量记录保持一致，校准阶段始终为 `not_run`，最终三相占空比为零。固件 `dma-v30-detents` 的应用 ELF SHA-256 前缀为 `ced0f5e4e2`。
+
+## USB 滚动输出与速度映射（协议 v1 扩展）
+
+“USB 滚动输出”区域显示主机协商的通道；开启和关闭仍使用 `wheel_enable` / `wheel_disable`，不能在上位机选择通道。面板提供独立数字输入和“应用滚动速度”按钮。只有已连接且设备上报完整有效的滚轮速度能力时才允许应用；v25 即使不报告通道也可继续调速；只支持开关的旧固件仍可启停，但禁用速度配置并提示升级。编辑不自动发送，轮询不会覆盖未提交草稿。设备回报倍率与草稿分开显示，只有成功回复且倍率相符才确认应用；拒绝、无匹配确认或断线保留输入，不自动重试，迟到回复不能跨会话确认。重新连接读取实际状态，不回放草稿。
+
+请求仍为 LF 结尾 JSON / 协议 v1，例如：
+
+```json
+{"id":1,"op":"wheel_configure","wheel":{"gain":1.0}}
+```
+
+`gain` 必填且须为有限数值，范围 **0.1–10**。这不是电机 `configure`，不附带 `enable`、`disable`、`save`、`calibrate` 或滚轮启停；允许在 `active` 中调整，滚轮关闭时也可预设速度。**只写 RAM，不写 NVS，即使保存电机配置也不持久化此倍率；重启默认 1×，滚轮仍默认关闭。** 不改变已有校准流程。
+
+`usb_wheel` 保留 `supported/enabled/mounted/suspended/ready/steps_per_turn/reports/steps`，扩展：
+
+| 字段 | 含义 |
+| --- | --- |
+| `high_resolution_supported: true` | 固件支持高分辨率及速度映射 |
+| `output_mode`（v27） | `touchpad`：Windows 精确触控板原生双指滚动；`wheel`：回退到 HID 鼠标滚轮。未上报时保留旧版滚轮显示 |
+| `touchpad_units_per_turn`（v27） | 触控板每圈纵向位移 = `4320 × gain` 个逻辑 Y 单位，触控面高度 4095。例如 0.125× 为 540 单位/圈，不是 540 像素 |
+| `resolution_multiplier: 1` 或 `120` | 鼠标滚轮通道的协商分辨率；不能据此推断当前通道 |
+| `gain`, `gain_min`, `gain_max` | 当前设备倍率、下限 0.1、上限 10；缺字段不假设默认值 |
+| `steps_per_turn` | 仅用于鼠标滚轮通道：有效传统刻度/圈 = `36 × gain`，允许小数，例如 0.125× 为 4.5 |
+| `steps` | 累计原始 HID 单位，不是传统刻度；协商分辨率可能变化，不能把累计值简单除以当前倍率 |
+
+连接并挂载后，查看“输出通道”。**精确触控板**通道按设备回报显示双指位移，可在 Windows 的“触摸板 → 滚动和缩放”中调整方向；系统和应用决定实际滚动距离。**鼠标滚轮**通道显示传统 1× 或已协商的 120× 高分辨率，目标软件仍可能整行滚动。未连接或 USB 未挂载时不显示已协商的通道。
+
+初始实现通过单元测试与模拟会话；以下追加 v25 正式串口路径的实机验证，不代表目标应用的滚动效果或触觉性能已验证。
+
+### 2026-12-09：v25 wheel-only 串口验证
+
+新增默认 `#[ignore]` 的 `knob::tests::real_board_wheel_gain_preserves_faulted_motor`，必须显式设置 `SMARTKNOB_TEST_PORT`，没有默认串口。测试只允许 `dma-v25-smooth-wheel`、`fault / encoder_crc`、`duty=[0,0,0]`、无主机租约、滚轮关闭且主机已协商 120× 的初始状态；条件不符直接失败，不清故障、不准备电机或切换滚轮开关。
+
+测试通过 `KnobState::connect/status/wheel_configure` 的正式 serial + parser 路径依次请求 `0.1 / 0.125 / 2.5 / 10`，每次检查回复及读回；校验完整原始 `wire_config`、解析后的 `config`、校准及其质量/报告、`state/fault/duty` 均不变，滚轮关闭、HID 计数不增加。断开重连核对 10×，恢复初始 gain，再次重连核对恢复值后释放串口。
+
+独立 RAII `RestoreWheelGain` 覆盖断言 panic 与提前退出，不复用会发送电机 `disable/configure` 的旧实机恢复器。清理仅允许重新连接、读取状态、`wheel_configure` 恢复初始 gain、断开；失败最多尝试两次，并明确打印未确认的恢复错误。串口物理断开时不能保证写回成功，不隐藏失败。新增内存模拟测试验证断言失败后的实际请求序列中没有任何电机命令。
+
+真实 COM8 运行通过：初始/最终 gain 均为 1；0.1 的设备回报为 `0.10000000149011612`，对应 `3.6000001430511475` 传统刻度/圈；0.125 / 2.5 / 10 分别回报 4.5 / 90 / 360。全过程及两次重连检查保持 `resolution_multiplier=120`、wheel off、`fault / encoder_crc`、零占空比和原配置/校准。没有发送 `clear/enable/disable/calibrate/pulse/save/configure` 电机操作，也没有启动 GUI。
+
+首次沙箱执行在打开串口时被拒绝访问，尚未发送请求；随后在授权的沙箱外直接运行已编译的同名测试成功。日志为 `.local/smooth-wheel-20261209/rust-wheel-hardware.log`，首次拒绝记录另存 `rust-wheel-hardware-sandbox.log`。
+
+复现时**只选择此精确测试**，不要运行其他需要启动/停止电机的 ignored 测试。设置专用端口环境变量后执行：
+
+```text
+cargo test --manifest-path src-tauri/Cargo.toml -p wl1-studio --lib --offline --locked knob::tests::real_board_wheel_gain_preserves_faulted_motor -- --ignored --exact --nocapture --test-threads=1
+```
+
+回归样本 `src/lib/__fixtures__/knob-v25-status.json` 原样复制自固件记录 `build/smooth-wheel-20261209/first-v25.json`；`knob-v25-wheel-min-status.json` 是 `wheel-protocol.json` 的完整 `snapshots[0]` 回复（只重排 JSON 格式，数值与字段不改写）。解析与模拟会话测试保留真实 float32 的 `gain/gain_min/steps_per_turn`，并验证用户请求下限仍为 0.1，而不是误收紧到 `0.10000000149011612`。
+
+## 2026-11-13：v24 原生 USB 鼠标滚轮（历史）
 
 固件 `dma-v24-usb-wheel` 的调参通道为 `usb_otg_cdc`，VID/PID 为 `303A:4005`。Windows 会为复合 USB 设备分配新串口，本机为 COM8。只有唯一候选时自动选择；多设备时保留手动选择。旧 Serial/JTAG 固件仍可连接，滚轮按钮显示升级提示。
 

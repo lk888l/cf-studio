@@ -12,6 +12,7 @@ import {
   type KnobRunState,
   type KnobSimpleOp,
   type KnobTelemetry_Serialize,
+  type KnobWheelConfig,
 } from "../bindings";
 import type { SerialPortOption } from "../types";
 import { isTauriRuntime } from "./device";
@@ -20,7 +21,7 @@ export type KnobConfig = KnobConfig_Serialize;
 export type KnobReferenceModeConfig = KnobReferenceModeConfig_Serialize;
 export type KnobReferenceModes = Record<string, KnobReferenceModeConfig>;
 export type KnobOp = "status" | "configure" | "calibrate" | KnobSimpleOp;
-export type { KnobFrictionlessConfig, KnobCalibrationOptions, KnobSimpleOp };
+export type { KnobFrictionlessConfig, KnobCalibrationOptions, KnobSimpleOp, KnobWheelConfig };
 export type KnobFrictionlessTelemetry = KnobFrictionlessTelemetry_Serialize;
 export type KnobCalibrationQuality = KnobCalibrationQuality_Serialize & Record<string, unknown>;
 export type KnobCalibrationReport = KnobCalibrationReport_Serialize & Record<string, unknown>;
@@ -28,6 +29,24 @@ export type KnobFaultSample = KnobFaultSample_Serialize;
 export type KnobDiagnostic = KnobDiagnostic_Serialize;
 export type KnobState = KnobRunState;
 export type KnobTelemetry = KnobTelemetry_Serialize;
+
+export function validateKnobWheelGain(gain: number, min = 0.1, max = 10): string | null {
+  return typeof gain !== "number" || !Number.isFinite(gain) || gain < Math.max(0.1, min) || gain > Math.min(10, max)
+    ? `滚动速度倍率须为 ${min}–${max} 的有限数值` : null;
+}
+
+export function knobWheelCapability(sample: KnobTelemetry | null): { gain: number; min: number; max: number; multiplier: 1 | 120 } | null {
+  const w = sample?.usb_wheel;
+  if (!w || w.supported !== true || w.high_resolution_supported !== true ||
+      ![w.enabled, w.mounted, w.suspended, w.ready].every(value => typeof value === "boolean") ||
+      ![w.reports, w.steps].every(value => Number.isInteger(value) && value >= 0 && value <= 0xffffffff) ||
+      (w.resolution_multiplier !== 1 && w.resolution_multiplier !== 120) ||
+      w.gain === undefined || w.gain_min === undefined || w.gain_max === undefined ||
+      [w.gain, w.gain_min, w.gain_max].some(value => validateKnobWheelGain(value) !== null) ||
+      w.gain_min > w.gain || w.gain > w.gain_max || !Number.isFinite(w.steps_per_turn) ||
+      Math.abs(w.steps_per_turn - 36 * w.gain) > 0.0001) return null;
+  return { gain: w.gain, min: Number(w.gain_min.toFixed(6)), max: Number(w.gain_max.toFixed(6)), multiplier: w.resolution_multiplier };
+}
 
 export const defaultKnobConfig: KnobConfig = {
   bus_voltage: 11.62, sense_gain: 0.15, current_limit: 0.8,
@@ -214,7 +233,7 @@ export function sortKnobPorts(ports: SerialPortOption[]): SerialPortOption[] {
 }
 
 export function knobPortLabel(port: SerialPortOption): string {
-  if (port.vid === 0x303a && port.pid === 0x4005) return "SmartKnob USB OTG · 滚轮 + 调参";
+  if (port.vid === 0x303a && port.pid === 0x4005) return "SmartKnob USB OTG · HID 滚动 + 调参";
   return port.vid === 0x303a && port.pid === 0x1001 ? "ESP32 原生 USB" : port.product ?? port.manufacturer ?? port.portType;
 }
 
@@ -287,6 +306,15 @@ export class KnobGateway {
     });
   }
 
+  configureWheel(wheel: KnobWheelConfig): Promise<KnobTelemetry> {
+    const snapshot = { gain: wheel.gain };
+    return this.enqueue(id => {
+      const error = validateKnobWheelGain(snapshot.gain);
+      if (error) throw new Error(error);
+      return commands.knobWheelConfigure(id, snapshot);
+    });
+  }
+
   calibrate(options: KnobCalibrationOptions): Promise<KnobTelemetry> {
     const snapshot = { ...options };
     return this.enqueue(id => commands.knobCalibrate(id, snapshot));
@@ -309,6 +337,7 @@ export const knobMessages: Record<string, string> = {
   host_timeout: "上位机心跳超时，电机已停机", adc_window_or_control_deadline: "采样窗口或控制周期超时", adc_window_invalid: "电流采样窗口无效，禁止使能",
   invalid_current_offsets_check_mode_gain: "电流零点无效，请检查驱动器 MODE 和 SOA/B/C 连线", keep_rotor_still_for_offsets: "零点采样时旋钮发生转动，请静置重试",
   calibration_current_tracking: "校准电流未跟随目标，请检查采样相序、增益和电流 PI", calibration_motion_mismatch_7pp: "校准运动与 7 极对数不符，请检查相序和磁铁", alignment_unstable: "对齐未稳定", calibrate_first: "请先完成电机校准",
+  calibration_alignment_unstable: "校准对齐时转子未停稳",
   disable_before_save: "停机后才能保存", disable_before_electrical_config: "请先停机，再修改电气参数", idle_required: "请先停止当前动作",
   clear_fault_first: "请先清除故障", overspeed: "转速超过手动旋钮范围", encoder_jump: "编码器角度跳变", adc_saturation: "电流 ADC 饱和",
   calibration_motion_too_fast: "校准时转速过高，请静置旋钮后重试", hardware_unavailable: "电机硬件尚未就绪", control_unavailable: "旋钮控制任务不可用，请复位设备",

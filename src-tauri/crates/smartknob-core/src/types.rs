@@ -215,16 +215,50 @@ pub struct KnobFrictionlessTelemetry {
     pub angle_compensation: Option<bool>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Type)]
+#[serde(deny_unknown_fields)]
+pub struct KnobWheelConfig {
+    #[specta(type = specta_typescript::Number)]
+    pub gain: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum KnobWheelOutputMode {
+    Touchpad,
+    Wheel,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 pub struct KnobUsbWheel {
     pub supported: bool,
     pub enabled: bool,
     pub mounted: bool,
     pub suspended: bool,
     pub ready: bool,
-    pub steps_per_turn: u32,
+    #[specta(type = specta_typescript::Number)]
+    pub steps_per_turn: f64,
     pub reports: u32,
+    // Raw HID units, not traditional wheel ticks; resolution can change at runtime.
     pub steps: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub high_resolution_supported: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolution_multiplier: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_mode: Option<KnobWheelOutputMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub touchpad_units_per_turn: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub gain: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub gain_min: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub gain_max: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
@@ -258,9 +292,27 @@ pub struct KnobCalibrationReport {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(type = Option<specta_typescript::Number>)]
     pub elapsed_s: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub mechanical_range: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub mechanical_range_limit: Option<f64>,
     #[serde(flatten, default, skip_serializing_if = "BTreeMap::is_empty")]
     #[specta(skip)]
     pub extra: BTreeMap<String, Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+pub struct KnobDetentLimits {
+    #[specta(type = specta_typescript::Number)]
+    pub speed: f64,
+    #[specta(type = specta_typescript::Number)]
+    pub current_limit: f64,
+    #[specta(type = specta_typescript::Number)]
+    pub strength_limit: f64,
+    #[specta(type = specta_typescript::Number)]
+    pub damping_floor: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
@@ -327,6 +379,8 @@ pub struct KnobTelemetry {
     pub state: KnobRunState,
     pub fault: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fault_from: Option<KnobRunState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(type = Option<specta_typescript::Number>)]
     pub id: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -335,6 +389,8 @@ pub struct KnobTelemetry {
     pub current_sampling: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detent_profile: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detent_limits: Option<KnobDetentLimits>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pwm_profile: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

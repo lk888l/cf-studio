@@ -89,7 +89,7 @@ describe("SmartKnob UI helpers & validation", () => {
     ];
     expect(sortKnobPorts(ports).map(p => p.name)).toEqual(["/dev/ttyACM1", "/dev/ttyACM0", "/dev/ttyS0"]);
     expect(knobPortLabel(native)).toBe("ESP32 原生 USB");
-    expect(knobPortLabel(otg)).toBe("SmartKnob USB OTG · 滚轮 + 调参");
+    expect(knobPortLabel(otg)).toBe("SmartKnob USB OTG · HID 滚动 + 调参");
     const ref = asTelemetry(recordedReferencePacket);
     expect(knobModeCount(null)).toBe(4);
     expect(knobModeOptions(ref)).toHaveLength(17);
@@ -159,6 +159,20 @@ describe("SmartKnob typed Rust IPC gateway", () => {
       { expectedSessionId: 83, config: expect.objectContaining({ frictionless: expect.objectContaining({ friction: 0.03 }) }) },
       undefined,
     );
+  });
+
+  it("snapshots wheel parameters into the independent typed IPC endpoint", async () => {
+    const gateway = new KnobGateway();
+    mockedInvoke.mockResolvedValueOnce({ connected: true, sessionId: 91, portName: "COM_TEST" }).mockResolvedValueOnce(recordedV8Packet);
+    await gateway.connect("COM_TEST");
+    const wheel = { gain: 0.125 };
+    const pending = gateway.configureWheel(wheel); wheel.gain = 2;
+    await pending;
+    expect(mockedInvoke.mock.calls.map(([command]) => command)).toEqual(["knob_connect", "knob_wheel_configure"]);
+    expect(mockedInvoke).toHaveBeenLastCalledWith("knob_wheel_configure", { expectedSessionId: 91, wheel: { gain: 0.125 } }, undefined);
+    mockedInvoke.mockResolvedValue({ connected: true, sessionId: 91, portName: "COM_TEST" });
+    await expect(gateway.configureWheel({ gain: Number.NaN })).rejects.toThrow("有限数值");
+    expect(mockedInvoke.mock.calls.filter(([command]) => command === "knob_wheel_configure")).toHaveLength(1);
   });
 
   it("delegates commands, calibration, and referenceDefaults to typed Rust endpoints and syncs dropped sessions", async () => {

@@ -69,10 +69,13 @@ export function sameFlashTarget(a: ChipInfo, b: ChipInfo): boolean {
   return a.probeId === b.probeId && (a.protocol ?? "swd") === (b.protocol ?? "swd") && a.deviceId === b.deviceId && a.flashSize === b.flashSize && a.uid === b.uid;
 }
 
-export function firmwareImageRangeError(summary: ImageSummary, flashSize: number | null): string | null {
-  if (flashSize === null) return null;
-  if (summary.regions.some(({ address, length }) => address < FLASH_START || !Number.isSafeInteger(address + length) || address + length > FLASH_START + flashSize)) {
-    return `文件写入范围超出实测 ${flashSize / 1024} KiB Flash（结束地址 ${hexAddress(FLASH_START + flashSize - 1)}）。请选择适合此容量的固件。`;
+export function firmwareImageRangeError(summary: ImageSummary, { chip, programSize }: FirmwareTarget): string | null {
+  if (programSize === null) return null;
+  const endExclusive = FLASH_START + programSize;
+  if (summary.regions.some(({ address, length }) => address < FLASH_START || !Number.isSafeInteger(address + length) || address + length > endExclusive)) {
+    const capacity = `${programSize / 1024} KiB`;
+    const area = chip === "auto" ? `实测 ${capacity} Flash` : `目标的 ${capacity} 可写区`;
+    return `文件写入范围超出${area}（结束地址 ${hexAddress(endExclusive - 1)}）。请选择适合此容量的固件。`;
   }
   return null;
 }

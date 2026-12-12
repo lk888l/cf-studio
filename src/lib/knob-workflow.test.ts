@@ -43,6 +43,7 @@ class Device implements KnobWorkflowGateway {
   async connect() { this.connected = true; }
   async disconnect() { this.connected = false; }
   isConnected() { return this.connected; }
+  async configureWheel(): Promise<KnobTelemetry> { throw new Error("unexpected wheel configuration"); }
   async referenceDefaults() { return structuredClone(this.sample.config.reference_modes!); }
   async calibrate(options: KnobCalibrationOptions) {
     this.calls.push({ op: "calibrate", options }); this.calibrating = true; this.sample.state = "offsets";
@@ -163,6 +164,17 @@ describe("SmartKnob live workflow", () => {
   it("treats connecting to an already running device as successful startup", async () => {
     device.sample.state = "active"; await workflow.start("COM_TEST"); expect(device.writes()).toHaveLength(0);
   });
+  it("drops the startup notice on a latched fault and never retries or clears it during polling", async () => {
+    await workflow.start("COM_TEST");
+    expect(workflow.snapshot().notice).toContain("力反馈已启动");
+    device.sample.state = "fault";
+    device.sample.fault = "encoder_loss_of_track";
+    device.sample.fault_from = "active";
+    await workflow.poll();
+    expect(workflow.snapshot().notice).toBe("");
+    expect(workflow.snapshot().status?.fault_from).toBe("active");
+    expect(device.writes().map(call => call.op)).toEqual(["enable"]);
+  });
   it("flushes valid outgoing old-mode input when startup overtakes the debounce queue", async () => {
     await workflow.connect("COM_TEST");
     workflow.edit("strength", 17); workflow.switchMode(12);
@@ -206,6 +218,15 @@ describe("SmartKnob live workflow", () => {
     expect(device.writes()).toHaveLength(0); expect(workflow.snapshot().error).toContain("电气");
     await workflow.applyElectrical(); expect(device.sample.config.current_kp).toBe(2);
     await workflow.start("COM_TEST"); expect(device.writes().map(call => call.op)).toEqual(["configure", "enable"]);
+  });
+  it.each([true, false])("follows the device calibration flag after a nominal voltage change (%s)", async valid => {
+    await workflow.connect("COM_TEST");
+    workflow.edit("bus_voltage", 12);
+    device.sample.calibration.valid = valid;
+    await workflow.applyElectrical();
+    expect(workflow.snapshot().notice).toContain(valid ? "校准仍有效" : "下次一键启动会进行校准");
+    await workflow.start("COM_TEST");
+    expect(device.writes().map(call => call.op)).toEqual(valid ? ["configure", "enable"] : ["configure", "calibrate", "save", "enable"]);
   });
   it("restores only known fields of the selected mode and preserves device extensions", async () => {
     await active();

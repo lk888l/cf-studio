@@ -49,6 +49,7 @@ export const commands = {
 	knobStatus: (expectedSessionId: number, options?: InvokeOptions) => __TAURI_INVOKE<KnobTelemetry_Serialize>("knob_status", { expectedSessionId }, options),
 	knobCommand: (expectedSessionId: number, op: KnobSimpleOp, options?: InvokeOptions) => __TAURI_INVOKE<KnobTelemetry_Serialize>("knob_command", { expectedSessionId, op }, options),
 	knobConfigure: (expectedSessionId: number, config: KnobConfig_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<KnobTelemetry_Serialize>("knob_configure", { expectedSessionId, config }, options),
+	knobWheelConfigure: (expectedSessionId: number, wheel: KnobWheelConfig, options?: InvokeOptions) => __TAURI_INVOKE<KnobTelemetry_Serialize>("knob_wheel_configure", { expectedSessionId, wheel }, options),
 	knobCalibrate: (expectedSessionId: number, options: KnobCalibrationOptions | null, _options?: InvokeOptions) => __TAURI_INVOKE<KnobTelemetry_Serialize>("knob_calibrate", { expectedSessionId, options }, _options),
 	knobReferenceDefaults: (expectedSessionId: number, options?: InvokeOptions) => __TAURI_INVOKE<{ [key in string]: KnobReferenceModeConfig_Serialize }>("knob_reference_defaults", { expectedSessionId }, options),
 	scanBluetoothDevices: (options?: InvokeOptions) => __TAURI_INVOKE<BluetoothDeviceOption_Serialize[]>("scan_bluetooth_devices", undefined, options),
@@ -691,6 +692,8 @@ export type KnobCalibrationReport_Deserialize = {
 	passed: boolean,
 	cancelled?: boolean | null,
 	elapsed_s?: number | null,
+	mechanical_range?: number | null,
+	mechanical_range_limit?: number | null,
 };
 
 export type KnobCalibrationReport_Serialize = {
@@ -699,6 +702,8 @@ export type KnobCalibrationReport_Serialize = {
 	passed: boolean,
 	cancelled?: boolean,
 	elapsed_s?: number,
+	mechanical_range?: number,
+	mechanical_range_limit?: number,
 };
 
 export type KnobConfig = KnobConfig_Serialize | KnobConfig_Deserialize;
@@ -739,6 +744,13 @@ export type KnobConfig_Serialize = {
 	mode: number,
 	frictionless?: KnobFrictionlessConfig,
 	reference_modes?: { [key in string]: KnobReferenceModeConfig_Serialize },
+};
+
+export type KnobDetentLimits = {
+	speed: number,
+	current_limit: number,
+	strength_limit: number,
+	damping_floor: number,
 };
 
 export type KnobDiagnostic = KnobDiagnostic_Serialize | KnobDiagnostic_Deserialize;
@@ -894,10 +906,12 @@ export type KnobTelemetry_Deserialize = {
 	error?: string | null,
 	state: KnobRunState,
 	fault: string,
+	fault_from?: KnobRunState | null,
 	id?: number | null,
 	firmware?: string | null,
 	current_sampling?: string | null,
 	detent_profile?: string | null,
+	detent_limits?: KnobDetentLimits | null,
 	pwm_profile?: string | null,
 	mode_count?: number | null,
 	modes?: string[] | null,
@@ -907,7 +921,7 @@ export type KnobTelemetry_Deserialize = {
 	reference_current_limit?: number | null,
 	reference_defaults?: { [key in string]: KnobReferenceModeConfig_Deserialize } | null,
 	live_haptics_config?: boolean | null,
-	usb_wheel?: KnobUsbWheel | null,
+	usb_wheel?: KnobUsbWheel_Deserialize | null,
 	frictionless?: KnobFrictionlessTelemetry_Deserialize | null,
 	calibration_quality?: KnobCalibrationQuality_Deserialize | null,
 	calibration_report?: KnobCalibrationReport_Deserialize | null,
@@ -1035,10 +1049,12 @@ export type KnobTelemetry_Serialize = {
 	error?: string,
 	state: KnobRunState,
 	fault: string,
+	fault_from?: KnobRunState,
 	id?: number,
 	firmware?: string,
 	current_sampling?: string,
 	detent_profile?: string,
+	detent_limits?: KnobDetentLimits,
 	pwm_profile?: string,
 	mode_count?: number,
 	modes?: string[],
@@ -1048,7 +1064,7 @@ export type KnobTelemetry_Serialize = {
 	reference_current_limit?: number,
 	reference_defaults?: { [key in string]: KnobReferenceModeConfig_Serialize },
 	live_haptics_config?: boolean,
-	usb_wheel?: KnobUsbWheel,
+	usb_wheel?: KnobUsbWheel_Serialize,
 	frictionless?: KnobFrictionlessTelemetry_Serialize,
 	calibration_quality?: KnobCalibrationQuality_Serialize,
 	calibration_report?: KnobCalibrationReport_Serialize,
@@ -1171,7 +1187,9 @@ export type KnobTelemetry_Serialize = {
 
 export type KnobTransportKind = "usb_serial_jtag" | "usb_otg_cdc" | "uart0";
 
-export type KnobUsbWheel = {
+export type KnobUsbWheel = KnobUsbWheel_Serialize | KnobUsbWheel_Deserialize;
+
+export type KnobUsbWheel_Deserialize = {
 	supported: boolean,
 	enabled: boolean,
 	mounted: boolean,
@@ -1180,7 +1198,38 @@ export type KnobUsbWheel = {
 	steps_per_turn: number,
 	reports: number,
 	steps: number,
+	high_resolution_supported?: boolean | null,
+	resolution_multiplier?: number | null,
+	output_mode?: KnobWheelOutputMode | null,
+	touchpad_units_per_turn?: number | null,
+	gain?: number | null,
+	gain_min?: number | null,
+	gain_max?: number | null,
 };
+
+export type KnobUsbWheel_Serialize = {
+	supported: boolean,
+	enabled: boolean,
+	mounted: boolean,
+	suspended: boolean,
+	ready: boolean,
+	steps_per_turn: number,
+	reports: number,
+	steps: number,
+	high_resolution_supported?: boolean,
+	resolution_multiplier?: number,
+	output_mode?: KnobWheelOutputMode,
+	touchpad_units_per_turn?: number,
+	gain?: number,
+	gain_min?: number,
+	gain_max?: number,
+};
+
+export type KnobWheelConfig = {
+	gain: number,
+};
+
+export type KnobWheelOutputMode = "touchpad" | "wheel";
 
 export type LegGeometry = {
 	driveLength: number,

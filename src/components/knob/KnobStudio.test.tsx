@@ -3,11 +3,73 @@ import { describe, expect, it } from "vitest";
 import recordedV5 from "../../lib/__fixtures__/knob-v5-status.json";
 import recordedV8 from "../../lib/__fixtures__/knob-v8-status.json";
 import recordedV20 from "../../lib/__fixtures__/knob-v20-status.json";
+import recordedV22 from "../../lib/__fixtures__/knob-v22-status.json";
 import recordedReference from "../../lib/__fixtures__/knob-reference-modes-status.json";
 import { validateKnobReferenceConfig, type KnobReferenceModeConfig, type KnobTelemetry } from "../../lib/knob";
-import { createKnobEditor, knobEditorConflict, knobEditorDirty, knobReferenceApplyBlocked, KnobFrictionlessState, KnobModePicker, KnobOwnershipNote, KnobPwmDiagnostics, KnobReferenceEditor, KnobStudio, KnobTimingDiagnostics, KnobVoltageReadout, parseKnobMagneticPositions, reconcileKnobEditor, replaceKnobReferenceDraft, sameKnobConfig } from "./KnobStudio";
+import { createKnobEditor, knobEditorConflict, knobEditorDirty, knobReferenceApplyBlocked, KnobDetentLimitsNote, KnobFaultAlert, KnobFrictionlessState, KnobModePicker, KnobOwnershipNote, KnobPwmDiagnostics, KnobReferenceEditor, KnobStudio, KnobTimingDiagnostics, KnobVoltageReadout, parseKnobMagneticPositions, reconcileKnobEditor, replaceKnobReferenceDraft, sameKnobConfig } from "./KnobStudio";
 
 const fixture = (raw: unknown): KnobTelemetry => structuredClone(raw) as KnobTelemetry;
+
+describe("SmartKnob speed-dependent detent limits", () => {
+  it("reports effective gains separately from configuration and omits other modes", () => {
+    const sample = fixture(recordedV22);
+    const render = () => renderToStaticMarkup(<KnobDetentLimitsNote status={sample} />);
+    sample.config = { ...sample.config, mode: 1, strength: 100, damping: 0.003, current_limit: 0.8 };
+    expect(render()).toBe("");
+    sample.detent_limits = { speed: 30, current_limit: 0.35, strength_limit: 24, damping_floor: 0.015 };
+    expect(render()).toContain("24.0 A/rad");
+    expect(render()).toContain("0.015 A/(rad/s)");
+    expect(render()).toContain("0.350 A");
+    expect(sample.config.strength).toBe(100);
+    sample.config.damping = 0.04;
+    sample.config.strength = 5;
+    expect(render()).toContain("0.040 A/(rad/s)");
+    expect(render()).toContain("5.0 A/rad");
+    sample.state = "active";
+    sample.haptic_paused = true;
+    expect(render()).toContain("仍在计数");
+    expect(render()).not.toContain("当前强度");
+    sample.haptic_paused = false;
+    sample.config.mode = 12;
+    Object.assign(sample.config.reference_modes!["12"]!, { strength: 5, damping: 0.04, scale: 0.5 });
+    expect(render()).toContain("2.5 A/rad");
+    expect(render()).toContain("0.020 A/(rad/s)");
+    for (const mode of [0, 3, 16]) {
+      sample.config.mode = mode;
+      expect(render()).toBe("");
+    }
+  });
+});
+
+describe("SmartKnob latched fault", () => {
+  const render = (status: KnobTelemetry) => renderToStaticMarkup(<KnobFaultAlert status={status} busy={false} onClear={() => undefined} />);
+  it("distinguishes a failed calibration from an unrelated active fault and a cleared fault", () => {
+    const sample = fixture(recordedV20);
+    sample.state = "fault";
+    sample.fault = "calibration_alignment_unstable";
+    sample.calibration_report = { stage: "failed", error: sample.fault, passed: false };
+    const legacy = render(sample);
+    expect(legacy).toContain("校准对齐时转子未停稳");
+    expect(legacy).toContain("calibration_alignment_unstable");
+    expect(legacy).toContain("清除故障");
+    expect(legacy).not.toContain("停机前");
+    sample.fault_from = "align";
+    sample.calibration_report.mechanical_range = 0.012;
+    sample.calibration_report.mechanical_range_limit = 0.0035;
+    const alignment = render(sample);
+    expect(alignment).toContain("电角度对齐");
+    expect(alignment).toContain("0.688°");
+    expect(alignment).toContain("0.201°");
+    sample.fault = "encoder_loss_of_track";
+    sample.fault_from = "active";
+    sample.fault_motion = { angle: 1, velocity: -11, velocity_fast: -26.75 };
+    const running = render(sample);
+    expect(running).toContain("力反馈运行中");
+    expect(running).toContain("-26.75 rad/s");
+    expect(running).not.toContain("校准");
+    expect(render({ ...sample, state: "idle", fault: "none" })).toBe("");
+  });
+});
 
 describe("SmartKnob automatic voltage UI", () => {
   it("removes the voltage limit editor from the complete settings form", () => {

@@ -6,9 +6,10 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use serialport::SerialPort;
 use smartknob_core::{
-    knob_configure_payload, knob_error_message, parse_knob_telemetry, validate_calibration_options,
-    validate_knob_request_size, KnobCalibrationOptions, KnobConfig, KnobReferenceModes,
-    KnobSimpleOp, KnobTelemetry, ParsedKnobTelemetry,
+    knob_configure_payload, knob_error_message, knob_wheel_gain_bounds, parse_knob_telemetry,
+    validate_calibration_options, validate_knob_request_size, validate_knob_wheel_gain,
+    KnobCalibrationOptions, KnobConfig, KnobReferenceModes, KnobSimpleOp, KnobTelemetry,
+    KnobWheelConfig, ParsedKnobTelemetry,
 };
 use specta::Type;
 use std::io::{ErrorKind, Read, Write};
@@ -64,10 +65,14 @@ fn valid_request(request: &Value) -> bool {
                     | "save"
                     | "wheel_enable"
                     | "wheel_disable"
+                    | "wheel_configure"
             )
         )
         && request.to_string().len() <= 1900
         && (request["op"] != "configure" || request["config"].is_object())
+        && (request["op"] != "wheel_configure"
+            || serde_json::from_value::<KnobWheelConfig>(request["wheel"].clone())
+                .is_ok_and(|wheel| validate_knob_wheel_gain(wheel.gain).is_ok()))
 }
 fn matching_reply(line: &[u8], id: u32) -> Option<Value> {
     let value: Value = serde_json::from_slice(line).ok()?;
@@ -268,6 +273,20 @@ impl KnobState {
             .as_mut()
             .filter(|s| s.id == id)
             .ok_or("旋钮会话已失效")?;
+        if request["op"] == "wheel_configure" {
+            let (min, max) = knob_wheel_gain_bounds(
+                session
+                    .last_parsed
+                    .as_ref()
+                    .and_then(|p| p.telemetry.usb_wheel.as_ref()),
+            )?;
+            let gain = request["wheel"]["gain"]
+                .as_f64()
+                .ok_or("缺少滚轮速度倍率")?;
+            if !(min..=max).contains(&gain) {
+                return Err("滚动速度倍率超出设备允许范围".into());
+            }
+        }
         let parsed = session.request(request).and_then(parse_knob_telemetry);
         match parsed {
             Ok(sample) => {
@@ -280,6 +299,14 @@ impl KnobState {
                 Err(error)
             }
         }
+    }
+    pub fn wheel_configure(
+        &self,
+        id: u64,
+        wheel: KnobWheelConfig,
+    ) -> Result<KnobTelemetry, String> {
+        validate_knob_wheel_gain(wheel.gain)?;
+        self.exchange_parsed(id, json!({ "op": "wheel_configure", "wheel": wheel }))
     }
     pub fn status(&self, id: u64) -> Result<KnobTelemetry, String> {
         self.exchange_parsed(id, json!({ "op": "status" }))
@@ -442,6 +469,19 @@ pub async fn knob_command(
     .map_err(|e| e.to_string())?
 }
 #[tauri::command]
+pub async fn knob_wheel_configure(
+    app: AppHandle,
+    expected_session_id: JsU64,
+    wheel: KnobWheelConfig,
+) -> Result<KnobTelemetry, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<KnobState>()
+            .wheel_configure(expected_session_id.0, wheel)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+#[tauri::command]
 pub async fn knob_configure(
     app: AppHandle,
     expected_session_id: JsU64,
@@ -486,6 +526,7 @@ pub async fn knob_reference_defaults(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use smartknob_core::KnobWheelOutputMode;
     use std::collections::VecDeque;
     use std::sync::Arc;
 
@@ -547,6 +588,99 @@ mod tests {
             mock,
         )
     }
+    #[test]
+    fn wheel_configure_validates_required_gain_before_writing() {
+        for wheel in [
+            json!(null),
+            json!({}),
+            json!({"gain":"1"}),
+            json!({"gain":null}),
+            json!({"gain":0.099}),
+            json!({"gain":10.001}),
+            json!({"gain":1,"enabled":true}),
+        ] {
+            assert!(!valid_request(
+                &json!({"op":"wheel_configure","wheel":wheel})
+            ));
+        }
+        assert!(!valid_request(&json!({"op":"wheel_configure"})));
+        for gain in [0.1, 0.125, 1.0, 10.0] {
+            assert!(valid_request(
+                &json!({"op":"wheel_configure","wheel":{"gain":gain}})
+            ));
+        }
+    }
+
+    #[test]
+    fn wheel_configure_is_capability_gated_and_independent_of_active_motor() {
+        let mut packet: Value = serde_json::from_str(include_str!(
+            "../../src/lib/__fixtures__/knob-v22-status.json"
+        ))
+        .unwrap();
+        packet["state"] = json!("active");
+        let (mut session, mock) = mock_session(91);
+        session.last_parsed = Some(parse_knob_telemetry(packet.clone()).unwrap());
+        let state = KnobState::default();
+        state.establish(session).unwrap();
+        assert_eq!(
+            mock.lock().unwrap().requests,
+            vec![json!({"op":"status","id":1})]
+        );
+        mock.lock().unwrap().requests.clear();
+        assert!(state
+            .wheel_configure(91, KnobWheelConfig { gain: 1.0 })
+            .unwrap_err()
+            .contains("升级固件"));
+        assert!(state.snapshot().unwrap().connected);
+        assert!(mock.lock().unwrap().requests.is_empty());
+
+        packet["usb_wheel"] = json!({"supported":true,"enabled":false,"mounted":true,"suspended":false,"ready":false,
+            "steps_per_turn":36,"reports":0,"steps":0,"high_resolution_supported":true,"resolution_multiplier":120,
+            "gain":1,"gain_min":0.1,"gain_max":10});
+        state.0.lock().unwrap().as_mut().unwrap().last_parsed =
+            Some(parse_knob_telemetry(packet.clone()).unwrap());
+        for gain in [f64::NAN, f64::INFINITY, 0.099, 10.001] {
+            assert!(state.wheel_configure(91, KnobWheelConfig { gain }).is_err());
+        }
+        assert!(state
+            .wheel_configure(92, KnobWheelConfig { gain: 0.125 })
+            .is_err());
+        assert!(mock.lock().unwrap().requests.is_empty());
+        packet["usb_wheel"]["gain"] = json!(0.125);
+        packet["usb_wheel"]["steps_per_turn"] = json!(4.5);
+        mock.lock().unwrap().reply = Some(packet.clone());
+        let reply = state
+            .wheel_configure(91, KnobWheelConfig { gain: 0.125 })
+            .unwrap();
+        assert_eq!(reply.state, smartknob_core::KnobRunState::Active);
+        assert!(!reply.usb_wheel.unwrap().enabled);
+        assert_eq!(
+            serde_json::to_value(reply.calibration).unwrap(),
+            packet["calibration"]
+        );
+        assert_eq!(
+            mock.lock().unwrap().requests,
+            vec![json!({"id":2,"op":"wheel_configure","wheel":{"gain":0.125}})]
+        );
+
+        packet["ok"] = json!(false);
+        packet["error"] = json!("busy");
+        mock.lock().unwrap().reply = Some(packet);
+        assert!(
+            !state
+                .wheel_configure(91, KnobWheelConfig { gain: 2.0 })
+                .unwrap()
+                .ok
+        );
+        assert!(state.snapshot().unwrap().connected);
+        mock.lock().unwrap().fail_read = true;
+        assert!(state
+            .wheel_configure(91, KnobWheelConfig { gain: 2.0 })
+            .is_err());
+        assert!(!state.snapshot().unwrap().connected);
+        assert_eq!(mock.lock().unwrap().requests.len(), 3);
+    }
+
     #[test]
     fn wheel_switch_only_sends_device_operations() {
         let (mut session, mock) = mock_session(7);
@@ -750,6 +884,321 @@ mod tests {
             .expect("Hardware status configuration must be an object")
             .remove("reference_modes");
         request_config
+    }
+
+    const V25_WHEEL_STATUS: &str = include_str!("../../src/lib/__fixtures__/knob-v25-status.json");
+    const V25_WHEEL_MIN_STATUS: &str =
+        include_str!("../../src/lib/__fixtures__/knob-v25-wheel-min-status.json");
+
+    fn last_wheel_sample(state: &KnobState) -> Result<ParsedKnobTelemetry, String> {
+        state
+            .0
+            .lock()
+            .map_err(|_| "Wheel test session lock poisoned")?
+            .as_ref()
+            .and_then(|s| s.last_parsed.clone())
+            .ok_or_else(|| "Missing parsed wheel telemetry".into())
+    }
+
+    // Deliberately separate from RestoreHardwareConfig: even unwinding or a lost
+    // session may ONLY read status, restore wheel gain and release the port.
+    struct RestoreWheelGain<'a> {
+        state: &'a KnobState,
+        port: &'a str,
+        baseline: ParsedKnobTelemetry,
+        gain: f64,
+        restored: bool,
+    }
+    impl RestoreWheelGain<'_> {
+        fn check(&self, sample: &KnobTelemetry, gain: f64) -> Result<(), String> {
+            let baseline = &self.baseline.telemetry;
+            let wheel = sample
+                .usb_wheel
+                .as_ref()
+                .ok_or("Missing wheel acknowledgement")?;
+            let original = baseline
+                .usb_wheel
+                .as_ref()
+                .ok_or("Missing baseline wheel")?;
+            if !sample.ok {
+                return Err(format!("Wheel request rejected: {:?}", sample.error));
+            }
+            if sample.firmware != baseline.firmware
+                || sample.host_lease_ms != baseline.host_lease_ms
+                || sample.config != baseline.config
+                || last_wheel_sample(self.state)?.wire_config != self.baseline.wire_config
+                || sample.calibration != baseline.calibration
+                || sample.calibration_quality != baseline.calibration_quality
+                || sample.calibration_report != baseline.calibration_report
+                || sample.state != baseline.state
+                || sample.fault != baseline.fault
+                || sample.duty != baseline.duty
+            {
+                return Err(
+                    "Motor config/calibration/state/fault/duty changed during wheel-only test"
+                        .into(),
+                );
+            }
+            if wheel.enabled
+                || wheel.ready
+                || !wheel.mounted
+                || wheel.suspended
+                || wheel.resolution_multiplier != original.resolution_multiplier
+                || wheel.output_mode != original.output_mode
+                || wheel.reports != original.reports
+                || wheel.steps != original.steps
+            {
+                return Err(
+                    "Wheel output or negotiated resolution changed during wheel-only test".into(),
+                );
+            }
+            knob_wheel_gain_bounds(Some(wheel))?;
+            if wheel.gain != Some(smartknob_core::fround(gain))
+                || (wheel.steps_per_turn - 36.0 * gain).abs() > 0.0001
+                || (wheel.output_mode == Some(KnobWheelOutputMode::Touchpad)
+                    && wheel.touchpad_units_per_turn != Some(smartknob_core::fround(4320.0 * gain)))
+            {
+                return Err(format!(
+                    "Wheel gain not confirmed: requested {gain}, reply {wheel:?}"
+                ));
+            }
+            println!(
+                "wheel-check {}",
+                json!({"id":sample.id,"gain":wheel.gain,"steps_per_turn":wheel.steps_per_turn,
+                "output_mode":wheel.output_mode,"touchpad_units_per_turn":wheel.touchpad_units_per_turn,
+                "mode":sample.config.mode,"ready":wheel.ready,"reports":wheel.reports,"steps":wheel.steps,
+                "gain_min":wheel.gain_min,"resolution_multiplier":wheel.resolution_multiplier,
+                "enabled":wheel.enabled,"state":sample.state,"fault":sample.fault,"duty":sample.duty,
+                "config_unchanged":true,"calibration_unchanged":true})
+            );
+            Ok(())
+        }
+        fn restore(&mut self) -> Result<(), String> {
+            if self.restored {
+                return Ok(());
+            }
+            let id = match self.state.snapshot()?.session_id {
+                Some(id) => id,
+                None => self
+                    .state
+                    .connect(self.port)?
+                    .session_id
+                    .ok_or("Restore connection has no session ID")?,
+            };
+            // Refresh the capability after a reconnect before the only permitted write.
+            let status = self.state.status(id)?;
+            if !status.ok || status.firmware != self.baseline.telemetry.firmware {
+                return Err("Restore status rejected or firmware identity changed".into());
+            }
+            let reply = self
+                .state
+                .wheel_configure(id, KnobWheelConfig { gain: self.gain })?;
+            self.check(&reply, self.gain)?;
+            self.check(&self.state.status(id)?, self.gain)?;
+            self.state.disconnect(Some(id))?;
+            self.restored = true;
+            println!(
+                "wheel-cleanup: initial gain {} restored and port released",
+                self.gain
+            );
+            Ok(())
+        }
+    }
+    impl Drop for RestoreWheelGain<'_> {
+        fn drop(&mut self) {
+            // A retry here is bounded, test-only rollback, never a motor action.
+            for _ in 0..2 {
+                match self.restore() {
+                    Ok(()) => return,
+                    Err(error) => eprintln!("Wheel-only restore failed: {error}"),
+                }
+                let _ = self.state.disconnect(None);
+            }
+        }
+    }
+
+    #[test]
+    fn wheel_configure_accepts_recorded_v25_float32_minimum() {
+        let (session, mock) = mock_session(95);
+        mock.lock().unwrap().reply = Some(serde_json::from_str(V25_WHEEL_STATUS).unwrap());
+        let state = KnobState::default();
+        state.establish(session).unwrap();
+        let initial = state.status(95).unwrap();
+        let min_reply = serde_json::from_str(V25_WHEEL_MIN_STATUS).unwrap();
+        mock.lock().unwrap().reply = Some(min_reply);
+        let reply = state
+            .wheel_configure(95, KnobWheelConfig { gain: 0.1 })
+            .unwrap();
+        let wheel = reply.usb_wheel.unwrap();
+        assert_eq!(wheel.gain, Some(smartknob_core::fround(0.1)));
+        assert_eq!(wheel.gain_min, wheel.gain);
+        assert_eq!(reply.config, initial.config);
+        assert_eq!(reply.calibration, initial.calibration);
+        assert_eq!(reply.state, initial.state);
+        assert_eq!(reply.fault, initial.fault);
+        assert_eq!(reply.duty, initial.duty);
+        assert_eq!(
+            mock.lock().unwrap().requests.last().unwrap(),
+            &json!({"id":3,"op":"wheel_configure","wheel":{"gain":0.1}})
+        );
+        state.disconnect(Some(95)).unwrap();
+    }
+
+    #[test]
+    fn wheel_only_restore_survives_assertion_panic_without_motor_commands() {
+        let (session, mock) = mock_session(96);
+        mock.lock().unwrap().reply = Some(serde_json::from_str(V25_WHEEL_STATUS).unwrap());
+        let state = KnobState::default();
+        state.establish(session).unwrap();
+        state.status(96).unwrap();
+        let baseline = last_wheel_sample(&state).unwrap();
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _restore = RestoreWheelGain {
+                state: &state,
+                port: "mock",
+                baseline,
+                gain: 1.0,
+                restored: false,
+            };
+            let reply = state
+                .wheel_configure(96, KnobWheelConfig { gain: 2.5 })
+                .unwrap();
+            // Inject an assertion failure after a write; the mock acknowledges the old gain.
+            assert_eq!(reply.usb_wheel.unwrap().gain, Some(2.5));
+        }));
+        assert!(outcome.is_err());
+        assert!(!state.snapshot().unwrap().connected);
+        let trace = mock.lock().unwrap();
+        assert!(trace.dropped);
+        assert_eq!(
+            trace
+                .requests
+                .iter()
+                .map(|v| v["op"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            [
+                "status",
+                "status",
+                "wheel_configure",
+                "status",
+                "wheel_configure",
+                "status"
+            ]
+        );
+        assert_eq!(trace.requests[4]["wheel"], json!({"gain":1.0}));
+    }
+
+    #[test]
+    #[ignore = "Requires explicit SMARTKNOB_V27_TEST_PORT, idle v27 in mode 8, touchpad negotiated and output off"]
+    fn real_board_v27_touchpad_gain_readback() -> Result<(), String> {
+        let port = std::env::var("SMARTKNOB_V27_TEST_PORT")
+            .map_err(|_| "Explicitly set SMARTKNOB_V27_TEST_PORT; no default port")?;
+        assert!(!port.trim().is_empty());
+        let state = KnobState::default();
+        let id = state.connect(&port)?.session_id.ok_or("No session ID")?;
+        let initial = state.status(id)?;
+        let wheel = initial.usb_wheel.as_ref().ok_or("Missing wheel status")?;
+        println!(
+            "v27 baseline {}",
+            json!({"port":port,"firmware":initial.firmware,"state":initial.state,"fault":initial.fault,
+                "duty":initial.duty,"mode":initial.config.mode,"host_lease_ms":initial.host_lease_ms,"wheel":wheel})
+        );
+        assert_eq!(initial.firmware.as_deref(), Some("dma-v27-touchpad-scroll"));
+        assert_eq!(initial.state, smartknob_core::KnobRunState::Idle);
+        assert_eq!(initial.fault, "none");
+        assert_eq!(initial.duty, [0.0; 3]);
+        assert_eq!(initial.config.mode, 8);
+        assert_eq!(initial.host_lease_ms, Some(0));
+        assert_eq!(wheel.output_mode, Some(KnobWheelOutputMode::Touchpad));
+        assert_eq!(knob_wheel_gain_bounds(Some(wheel))?, (0.1, 10.0));
+        let gain = wheel.gain.ok_or("Missing initial gain")?;
+        assert_eq!(gain, 1.0);
+        let mut restore = RestoreWheelGain {
+            state: &state,
+            port: &port,
+            baseline: last_wheel_sample(&state)?,
+            gain,
+            restored: true,
+        };
+        // Failed preconditions must not write anything, even during cleanup.
+        restore.check(&initial, gain)?;
+        restore.restored = false;
+        for gain in [0.5, 2.0] {
+            println!("v27 wheel_configure {gain}: acknowledgement, then independent status");
+            restore.check(&state.wheel_configure(id, KnobWheelConfig { gain })?, gain)?;
+            restore.check(&state.status(id)?, gain)?;
+        }
+        restore.restore()?;
+        assert!(!state.snapshot()?.connected);
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "Requires explicit SMARTKNOB_TEST_PORT, encoder_crc fault, zero duty, wheel off and host resolution 120; wheel gain only"]
+    fn real_board_wheel_gain_preserves_faulted_motor() {
+        let port = std::env::var("SMARTKNOB_TEST_PORT")
+            .expect("Explicitly set SMARTKNOB_TEST_PORT; no default port");
+        assert!(
+            !port.trim().is_empty(),
+            "An explicit hardware port is required"
+        );
+        let state = KnobState::default();
+        let id = state
+            .connect(&port)
+            .expect("Native serial handshake")
+            .session_id
+            .unwrap();
+        let initial = state.status(id).expect("Parse initial v25 telemetry");
+        // Refuse mismatched preconditions rather than attempting to prepare the motor or wheel.
+        assert!(initial.ok);
+        assert_eq!(initial.firmware.as_deref(), Some("dma-v25-smooth-wheel"));
+        assert_eq!(initial.state, smartknob_core::KnobRunState::Fault);
+        assert_eq!(initial.fault, "encoder_crc");
+        assert_eq!(initial.duty, [0.0, 0.0, 0.0]);
+        assert_eq!(initial.host_lease_ms, Some(0));
+        let wheel = initial.usb_wheel.as_ref().expect("Wheel telemetry");
+        assert!(!wheel.enabled && !wheel.ready && wheel.mounted && !wheel.suspended);
+        assert_eq!(wheel.resolution_multiplier, Some(120));
+        assert_eq!(knob_wheel_gain_bounds(Some(wheel)).unwrap(), (0.1, 10.0));
+        let initial_gain = wheel.gain.unwrap();
+        let mut restore = RestoreWheelGain {
+            state: &state,
+            port: &port,
+            baseline: last_wheel_sample(&state).unwrap(),
+            gain: initial_gain,
+            restored: false,
+        };
+        println!("wheel-start: port={port}, initial_gain={initial_gain}; motor commands forbidden");
+        restore.check(&initial, initial_gain).unwrap();
+        for gain in [0.1, 0.125, 2.5, 10.0] {
+            println!("wheel-request: gain={gain}");
+            let reply = state
+                .wheel_configure(id, KnobWheelConfig { gain })
+                .expect("Typed wheel_configure");
+            restore.check(&reply, gain).unwrap();
+            restore.check(&state.status(id).unwrap(), gain).unwrap();
+        }
+        state.disconnect(Some(id)).unwrap();
+        assert!(!state.snapshot().unwrap().connected);
+        let reconnected = state.connect(&port).unwrap().session_id.unwrap();
+        assert_ne!(reconnected, id);
+        restore
+            .check(&state.status(reconnected).unwrap(), 10.0)
+            .unwrap();
+        println!("wheel-reconnect: gain 10 retained, wheel off and motor invariants unchanged");
+        restore
+            .restore()
+            .expect("Restore the original gain without motor operations");
+        // Keep rollback armed until the restored value also survives reconnect.
+        restore.restored = false;
+        let final_id = state.connect(&port).unwrap().session_id.unwrap();
+        restore
+            .check(&state.status(final_id).unwrap(), initial_gain)
+            .unwrap();
+        state.disconnect(Some(final_id)).unwrap();
+        assert!(!state.snapshot().unwrap().connected);
+        restore.restored = true;
+        println!("wheel-final: original gain confirmed after reconnect; port released; no motor operations");
     }
 
     // Hardware tests must restore settings even if an assertion panics after

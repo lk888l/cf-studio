@@ -1,11 +1,16 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { firmwareApi, firmwareFormat, firmwareImageRangeError, FIRMWARE_TARGETS, FLASH_START, flashRows, hexAddress, parseFlashAddress, resolveFirmwareTarget, sameFlashTarget, networkProbeOption, mergeStickS3Probes, type ChipInfo } from "./firmware";
+import { firmwareApi, firmwareFormat, firmwareImageRangeError, FIRMWARE_TARGETS, FLASH_START, flashRows, hexAddress, parseFlashAddress, resolveFirmwareTarget, sameFlashTarget, networkProbeOption, mergeStickS3Probes, type ChipInfo, type ImageSummary } from "./firmware";
 import type { NetworkProbe } from "./sticks3-network";
 
 const { invoke } = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 
 afterEach(() => { vi.unstubAllGlobals(); vi.clearAllMocks(); });
+
+function imageSummary(...regions: ImageSummary["regions"]): ImageSummary {
+  const programmedSize = regions.reduce((sum, { length }) => sum + length, 0);
+  return { regions, programmedSize, fileSize: programmedSize, sha256: "fixture" };
+}
 
 describe("固件文件与 Flash 地址", () => {
   it("shows the last byte of a G431 backup and bounds SWD target addresses", () => {
@@ -49,6 +54,33 @@ describe("固件文件与 Flash 地址", () => {
     expect(() => parseFlashAddress("0800f800", target.programSize)).toThrow();
   });
 
+  it("GameBox 允许最后一个应用字节，但拒绝跨入设置区和整片备份回写", () => {
+    const target = resolveFirmwareTarget("gamebox", null);
+    const address = 0x0800f7ff;
+    expect(firmwareImageRangeError(imageSummary({ address, length: 1 }), target)).toBeNull();
+    const error = firmwareImageRangeError(imageSummary({ address, length: 2 }), target);
+    expect(error).toContain("62 KiB 可写区");
+    expect(error).toContain("0x0800F7FF");
+    expect(error).not.toContain("实测");
+    expect(firmwareImageRangeError(imageSummary({ address: FLASH_START, length: 64 * 1024 }), target)).not.toBeNull();
+  });
+
+  it("GameBox 按每个稀疏段的地址复核，而非按文件或写入字节总数", () => {
+    const target = resolveFirmwareTarget("gamebox", null);
+    const first = { address: FLASH_START, length: 2 };
+    const last = { address: 0x0800f7fe, length: 2 };
+    const within = imageSummary(first, last);
+    expect(firmwareImageRangeError({ ...within, fileSize: 80 * 1024 }, target)).toBeNull();
+    const outside = imageSummary(first, { address: 0x0800f800, length: 2 }, last);
+    expect(firmwareImageRangeError(outside, target)).not.toBeNull();
+  });
+
+  it("WL1 的整片 512 KiB 仍可写", () => {
+    const target = resolveFirmwareTarget("wl1", null);
+    expect(firmwareImageRangeError(imageSummary({ address: FLASH_START, length: 512 * 1024 }), target)).toBeNull();
+    expect(firmwareImageRangeError(imageSummary({ address: 0x0807ffff, length: 2 }), target)).not.toBeNull();
+  });
+
   it("renders the final byte of a full 512 KiB dump and limits each page to 256 bytes", () => {
     const data = new Array<number>(512 * 1024).fill(0xff);
     data[data.length - 1] = 0x41;
@@ -90,13 +122,14 @@ describe("通用 SWD 按实测容量操作", () => {
   });
 
   it("rechecks every file region when discovered capacity changes", () => {
-    const file = { fileSize: 4, programmedSize: 4, sha256: "fixture", regions: [{ address: FLASH_START + 65535, length: 1 }] };
-    expect(firmwareImageRangeError(file, 65536)).toBeNull();
-    const beyond = { ...file, regions: [...file.regions, { address: FLASH_START + 65536, length: 1 }] };
-    expect(firmwareImageRangeError(beyond, null)).toBeNull();
-    expect(firmwareImageRangeError(beyond, 65536)).toContain("实测 64 KiB");
-    expect(firmwareImageRangeError(beyond, 131072)).toBeNull();
-    expect(firmwareImageRangeError({ ...file, regions: [{ address: 0x20000000, length: 1 }] }, 65536)).not.toBeNull();
+    const target = resolveFirmwareTarget("sticks3", detected);
+    const file = imageSummary({ address: 0x0800ffff, length: 1 });
+    expect(firmwareImageRangeError(file, target)).toBeNull();
+    const beyond = imageSummary(...file.regions, { address: 0x08010000, length: 1 });
+    expect(firmwareImageRangeError(beyond, resolveFirmwareTarget("sticks3", null))).toBeNull();
+    expect(firmwareImageRangeError(beyond, target)).toContain("实测 64 KiB");
+    expect(firmwareImageRangeError(beyond, resolveFirmwareTarget("sticks3", { ...detected, flashSize: 128 * 1024 }))).toBeNull();
+    expect(firmwareImageRangeError(imageSummary({ address: 0x20000000, length: 1 }), target)).not.toBeNull();
   });
 
   it("distinguishes replacement chips behind the same probe and preserves snapshot identity", () => {
@@ -128,7 +161,8 @@ describe("游戏机 SWD 请求", () => {
     const image = { format: "bin" as const, chip, data: [1, 2, 3, 4], baseAddress: FLASH_START };
     await firmwareApi.inspect(image);
     await firmwareApi.flash(config, image, "confirmed-hash");
-    await firmwareApi.read(config);
+    invoke.mockResolvedValueOnce({ data: new Array<number>(64 * 1024).fill(0xff) });
+    expect((await firmwareApi.read(config)).data).toHaveLength(64 * 1024);
     expect(invoke.mock.calls).toEqual([
       ["firmware_inspect", { image }, undefined],
       ["firmware_flash", { config, image, confirmedSha256: "confirmed-hash" }, undefined],

@@ -125,6 +125,7 @@ pub fn builder() -> Builder<tauri::Wry> {
             crate::knob::knob_status,
             crate::knob::knob_command,
             crate::knob::knob_configure,
+            crate::knob::knob_wheel_configure,
             crate::knob::knob_calibrate,
             crate::knob::knob_reference_defaults,
             crate::commands::scan_bluetooth_devices,
