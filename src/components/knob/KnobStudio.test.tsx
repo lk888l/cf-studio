@@ -6,9 +6,49 @@ import recordedV20 from "../../lib/__fixtures__/knob-v20-status.json";
 import recordedV22 from "../../lib/__fixtures__/knob-v22-status.json";
 import recordedReference from "../../lib/__fixtures__/knob-reference-modes-status.json";
 import { validateKnobReferenceConfig, type KnobReferenceModeConfig, type KnobTelemetry } from "../../lib/knob";
-import { createKnobEditor, knobEditorConflict, knobEditorDirty, knobReferenceApplyBlocked, KnobDetentLimitsNote, KnobFaultAlert, KnobFrictionlessState, KnobModePicker, KnobOwnershipNote, KnobPwmDiagnostics, KnobReferenceEditor, KnobStudio, KnobTimingDiagnostics, KnobVoltageReadout, parseKnobMagneticPositions, reconcileKnobEditor, replaceKnobReferenceDraft, sameKnobConfig } from "./KnobStudio";
+import { createKnobEditor, knobEditorConflict, knobEditorDirty, knobReferenceApplyBlocked, KnobDetentLimitsNote, KnobObserverReadout, KnobFaultAlert, KnobFrictionlessState, KnobModePicker, KnobOwnershipNote, KnobPwmDiagnostics, KnobReferenceEditor, KnobStudio, KnobTimingDiagnostics, KnobVoltageReadout, parseKnobMagneticPositions, reconcileKnobEditor, replaceKnobReferenceDraft, sameKnobConfig } from "./KnobStudio";
 
 const fixture = (raw: unknown): KnobTelemetry => structuredClone(raw) as KnobTelemetry;
+
+it("shows only valid observer values separately from sampled currents", () => {
+  const status = fixture(recordedV22);
+  const render = () => renderToStaticMarkup(<KnobObserverReadout status={status} />);
+  expect(render()).toBe("");
+  status.current_observer = { mode: "ekf_ff", used: true, valid: true, id: 0.015, iq: -0.036, common_a: 0.0042 };
+  expect(render()).toContain("参与比例反馈");
+  expect(render()).toContain("0.015 / -0.036 A");
+  expect(render()).toContain("4.2 mA");
+  status.state = "active";
+  status.offset_noise_a = [0.019, 0.03, 0.034];
+  status.offset_drift_a = [0, 0.0034, 0];
+  status.endstop_released_turns = 10;
+  expect(render()).toContain("19.0 / 30.0 / 34.0 mA");
+  expect(render()).toContain("0.0 / 3.4 / 0.0 mA");
+  expect(render()).toContain("10 圈");
+  expect(render()).not.toContain("母线跳变");
+  status.bus_voltage_comparisons = 1500;
+  status.bus_voltage_raw_steps = 6;
+  status.bus_voltage_filtered_steps = 0;
+  expect(render()).toContain("6 / 0 次（共 1500 次比较）");
+  status.state = "offsets";
+  expect(render()).not.toContain("零点噪声");
+  expect(render()).not.toContain("观测降权占比");
+  status.current_observer = { ...status.current_observer, updates: 4000, downweighted: 25, mismatches: 6, fallback_limited: 4 };
+  expect(render()).toContain("0.63 %");
+  expect(render()).toContain("6 / 4 帧");
+  expect(render()).not.toContain("恢复期限幅");
+  status.current_observer.recovery_limited = 12;
+  expect(render()).toContain("恢复期限幅");
+  expect(render()).toContain("12 帧");
+  status.current_observer.recovery_limited = 0;
+  expect(render()).toContain("0 帧");
+  status.current_observer.updates = 0;
+  expect(render()).not.toContain("观测降权占比");
+  status.current_observer.used = false;
+  expect(render()).toContain("仅观测");
+  status.current_observer.valid = false;
+  expect(render()).not.toContain("估计");
+});
 
 describe("SmartKnob speed-dependent detent limits", () => {
   it("reports effective gains separately from configuration and omits other modes", () => {
@@ -20,6 +60,9 @@ describe("SmartKnob speed-dependent detent limits", () => {
     expect(render()).toContain("24.0 A/rad");
     expect(render()).toContain("0.015 A/(rad/s)");
     expect(render()).toContain("0.350 A");
+    expect(render()).not.toContain("弹力电流上限");
+    sample.detent_limits.spring_limit = 0.32;
+    expect(render()).toContain("弹力电流上限 0.320 A");
     expect(sample.config.strength).toBe(100);
     sample.config.damping = 0.04;
     sample.config.strength = 5;
@@ -43,6 +86,37 @@ describe("SmartKnob speed-dependent detent limits", () => {
 
 describe("SmartKnob latched fault", () => {
   const render = (status: KnobTelemetry) => renderToStaticMarkup(<KnobFaultAlert status={status} busy={false} onClear={() => undefined} />);
+  it("shows excess drift of the failing phase only during offset acquisition", () => {
+    const sample = fixture(recordedV22);
+    Object.assign(sample, { state: "fault", fault: "offset_mean_drift", fault_from: "offsets", offset_drift_a: [0, 0.022678, 0] });
+    expect(render(sample)).toContain("B 相零点漂移 22.7 mA");
+    expect(render(sample)).toContain("电流零点漂移超限");
+    expect(render(sample)).not.toContain("磁铁");
+    expect(render({ ...sample, fault_from: "active" })).not.toContain("22.7 mA");
+    expect(render({ ...sample, offset_drift_a: undefined })).not.toContain("22.7 mA");
+  });
+  it("uses the latched MT6701 bits even when the live field has recovered", () => {
+    const sample = fixture(recordedV22);
+    Object.assign(sample, {
+      state: "fault", fault: "encoder_loss_of_track", encoder: "MT6701",
+      fault_from: "active", magnet: 0, fault_magnet: 8,
+      fault_motion: { angle: 1, velocity: -3.77, velocity_fast: -22.28, recent_speed: 25, reversal_speed: 21, target: -0.12 },
+    });
+    const html = render(sample);
+    expect(html).toContain("故障帧 0x8");
+    expect(html).toContain("未报告磁场过强或过弱");
+    expect(html).toContain("近期峰值 25.00");
+    expect(html).toContain("正反向均达到 21.00");
+    expect(html).toContain("目标电流 -0.120");
+    expect(html).not.toContain("请检查磁铁位置");
+    expect(render({ ...sample, fault_magnet: 9 })).toContain("磁场过强。");
+    expect(render({ ...sample, fault_magnet: 10 })).toContain("磁场过弱。");
+    expect(render({ ...sample, fault_magnet: 11 })).toContain("保留值");
+    expect(render({ ...sample, fault_magnet: 12 })).toContain("未报告磁场过强或过弱");
+    expect(render({ ...sample, encoder: "AS5600" })).not.toContain("故障帧");
+    expect(render({ ...sample, fault_magnet: undefined })).not.toContain("故障帧");
+    expect(render({ ...sample, fault: "encoder_crc" })).not.toContain("故障帧");
+  });
   it("distinguishes a failed calibration from an unrelated active fault and a cleared fault", () => {
     const sample = fixture(recordedV20);
     sample.state = "fault";
@@ -79,6 +153,23 @@ describe("SmartKnob automatic voltage UI", () => {
     expect(html).not.toContain("设定电压上限");
     expect(html).not.toContain("可设置的电压上限");
     expect(html).not.toContain("NaN");
+  });
+
+  it("places the primary start action in the top header and collapses diagnostics by default", () => {
+    const html = renderToStaticMarkup(<KnobStudio onBack={() => undefined} />);
+    const header = html.match(/<header[^>]*class="[^"]*knob-header[^"]*"[^>]*>[\s\S]*?<\/header>/)?.[0] ?? "";
+    expect(header).toContain("一键连接并启动");
+    expect(header).toContain("停止力反馈");
+    expect(header).toContain('title="请先在下方选择 USB 设备串口"');
+    expect(html.indexOf("一键连接并启动")).toBeLessThan(html.indexOf("knob-connection"));
+    expect(html.indexOf("自动校准")).toBeLessThan(html.indexOf("电源与输出"));
+    expect(html.indexOf("电源与输出")).toBeLessThan(html.indexOf("USB 滚动输出"));
+    expect(html).toContain('<details class="knob-diagnostics">');
+    expect(html).not.toContain('<details class="knob-diagnostics" open');
+    expect(html).toContain("设备诊断");
+    expect(html).toContain('<details class="knob-cogging" aria-label="齿槽补偿">');
+    expect(html).not.toContain('<details class="knob-cogging" aria-label="齿槽补偿" open');
+    expect(html.indexOf("设备诊断")).toBeLessThan(html.indexOf('class="knob-cogging"'));
   });
 
   it("renders real v8 telemetry without the removed config field", () => {

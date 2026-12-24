@@ -25,7 +25,8 @@ export const commands = {
 	pcMonitorSnapshot: (options?: InvokeOptions) => __TAURI_INVOKE<PcMonitorSnapshot_Serialize>("pc_monitor_snapshot", undefined, options),
 	pcMonitorDevices: (options?: InvokeOptions) => __TAURI_INVOKE<GpuDevices_Serialize>("pc_monitor_devices", undefined, options),
 	firmwareStatus: (options?: InvokeOptions) => __TAURI_INVOKE<FirmwareStatus_Serialize>("firmware_status", undefined, options),
-	firmwareListProbes: (options?: InvokeOptions) => __TAURI_INVOKE<ProbeOption_Serialize[]>("firmware_list_probes", undefined, options),
+	firmwareListProbes: (stlinkOnly: boolean | null, options?: InvokeOptions) => __TAURI_INVOKE<ProbeOption_Serialize[]>("firmware_list_probes", { stlinkOnly }, options),
+	firmwareTargetFamilies: (options?: InvokeOptions) => __TAURI_INVOKE<FirmwareFamily[]>("firmware_target_families", undefined, options),
 	firmwareInspect: (image: ImageRequest, options?: InvokeOptions) => __TAURI_INVOKE<ImageSummary>("firmware_inspect", { image }, options),
 	firmwareRead: (config: ProbeConfig_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<FirmwareReport_Serialize>("firmware_read", { config }, options),
 	firmwareIdentify: (config: ProbeConfig_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<FirmwareReport_Serialize>("firmware_identify", { config }, options),
@@ -43,6 +44,11 @@ export const commands = {
 	focAction: (session: number, action: Action, options?: InvokeOptions) => __TAURI_INVOKE<ActionValue | null>("foc_action", { session, action }, options),
 	focStop: (session: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("foc_stop", { session }, options),
 	focRelease: (session: number | null, physicalOff: boolean | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("foc_release", { session, physicalOff }, options),
+	/** The studio owns the serial session. Its companion only receives display frames. */
+	knobBraceletWindow: (channel: number, open: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("knob_bracelet_window", { channel, open }, options),
+	knobBraceletSetMode: (request: BraceletModeRequest_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<BraceletWindowMode>("knob_bracelet_set_mode", { request }, options),
+	knobBraceletStartDragging: (options?: InvokeOptions) => __TAURI_INVOKE<null>("knob_bracelet_start_dragging", undefined, options),
+	knobBraceletClose: (options?: InvokeOptions) => __TAURI_INVOKE<null>("knob_bracelet_close", undefined, options),
 	knobConnect: (portName: string, options?: InvokeOptions) => __TAURI_INVOKE<KnobSnapshot_Serialize>("knob_connect", { portName }, options),
 	knobDisconnect: (expectedSessionId: number | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("knob_disconnect", { expectedSessionId }, options),
 	knobSnapshot: (options?: InvokeOptions) => __TAURI_INVOKE<KnobSnapshot_Serialize>("knob_snapshot", undefined, options),
@@ -199,6 +205,29 @@ export type BluetoothDeviceOption_Serialize = {
 	name: string,
 	address: string,
 	rssi: number | null,
+};
+
+export type BraceletModeRequest = BraceletModeRequest_Serialize | BraceletModeRequest_Deserialize;
+
+export type BraceletModeRequest_Deserialize = {
+	petMode: boolean,
+	alwaysOnTop: boolean,
+	stageX?: number | null,
+	stageY?: number | null,
+	stageSize?: number | null,
+};
+
+export type BraceletModeRequest_Serialize = {
+	petMode: boolean,
+	alwaysOnTop: boolean,
+	stageX: number | null,
+	stageY: number | null,
+	stageSize: number | null,
+};
+
+export type BraceletWindowMode = {
+	petMode: boolean,
+	alwaysOnTop: boolean,
 };
 
 export type ButtonAction = "PRESSED" | "RELEASED" | "CLICK" | "DOUBLE" | "LONG" | "REPEAT";
@@ -492,6 +521,12 @@ export type Feedback = {
 	calibration: number,
 };
 
+export type FirmwareFamily = {
+	name: string,
+	deviceId: number,
+	capacitiesKib: number[],
+};
+
 export type FirmwareLegTravel = {
 	minimumTheta: number,
 	maximumTheta: number,
@@ -706,6 +741,37 @@ export type KnobCalibrationReport_Serialize = {
 	mechanical_range_limit?: number,
 };
 
+export type KnobCoggingConfig = {
+	enabled: boolean,
+	static_enabled: boolean,
+	mode_mask: number,
+	gain: number,
+	current_limit: number,
+};
+
+export type KnobCoggingReport = {
+	stage: string,
+	error: string,
+	busy: boolean,
+	passed: boolean,
+	cancelled: boolean,
+	pass: number,
+	passes: number,
+	progress: number,
+	elapsed_s: number,
+};
+
+/**  The accepted table survives a rejected or cancelled calibration attempt. */
+export type KnobCoggingTelemetry = {
+	valid: boolean,
+	active: boolean,
+	points: number,
+	current: number,
+	peak: number,
+	speed_rms_off: [number, number],
+	speed_rms_on: [number, number],
+};
+
 export type KnobConfig = KnobConfig_Serialize | KnobConfig_Deserialize;
 
 export type KnobConfig_Deserialize = {
@@ -723,6 +789,7 @@ export type KnobConfig_Deserialize = {
 	min_position: number,
 	max_position: number,
 	mode: number,
+	cogging?: KnobCoggingConfig | null,
 	frictionless?: KnobFrictionlessConfig | null,
 	reference_modes?: { [key in string]: KnobReferenceModeConfig_Deserialize } | null,
 };
@@ -742,15 +809,59 @@ export type KnobConfig_Serialize = {
 	min_position: number,
 	max_position: number,
 	mode: number,
+	cogging?: KnobCoggingConfig,
 	frictionless?: KnobFrictionlessConfig,
 	reference_modes?: { [key in string]: KnobReferenceModeConfig_Serialize },
 };
 
-export type KnobDetentLimits = {
+export type KnobCurrentObserver = KnobCurrentObserver_Serialize | KnobCurrentObserver_Deserialize;
+
+export type KnobCurrentObserver_Deserialize = {
+	mode: string,
+	valid: boolean,
+	used: boolean,
+	id: number,
+	iq: number,
+	common_a?: number | null,
+	updates?: number | null,
+	downweighted?: number | null,
+	mismatches?: number | null,
+	fallback_limited?: number | null,
+	recovery_limited?: number | null,
+};
+
+export type KnobCurrentObserver_Serialize = {
+	mode: string,
+	valid: boolean,
+	used: boolean,
+	id: number,
+	iq: number,
+	common_a?: number,
+	updates?: number,
+	downweighted?: number,
+	mismatches?: number,
+	fallback_limited?: number,
+	recovery_limited?: number,
+};
+
+export type KnobDetentLimits = KnobDetentLimits_Serialize | KnobDetentLimits_Deserialize;
+
+export type KnobDetentLimits_Deserialize = {
 	speed: number,
 	current_limit: number,
 	strength_limit: number,
 	damping_floor: number,
+	spring_limit?: number | null,
+	reversal_speed?: number | null,
+};
+
+export type KnobDetentLimits_Serialize = {
+	speed: number,
+	current_limit: number,
+	strength_limit: number,
+	damping_floor: number,
+	spring_limit?: number,
+	reversal_speed?: number,
 };
 
 export type KnobDiagnostic = KnobDiagnostic_Serialize | KnobDiagnostic_Deserialize;
@@ -781,10 +892,24 @@ export type KnobDiagnostic_Serialize = {
 	samples?: number[][],
 };
 
-export type KnobFaultMotion = {
+export type KnobFaultMotion = KnobFaultMotion_Serialize | KnobFaultMotion_Deserialize;
+
+export type KnobFaultMotion_Deserialize = {
 	angle: number,
 	velocity: number,
 	velocity_fast: number,
+	recent_speed?: number | null,
+	reversal_speed?: number | null,
+	target?: number | null,
+};
+
+export type KnobFaultMotion_Serialize = {
+	angle: number,
+	velocity: number,
+	velocity_fast: number,
+	recent_speed?: number,
+	reversal_speed?: number,
+	target?: number,
 };
 
 export type KnobFaultSample = KnobFaultSample_Serialize | KnobFaultSample_Deserialize;
@@ -881,7 +1006,7 @@ export type KnobReferenceModeConfig_Serialize = {
 
 export type KnobRunState = "idle" | "offsets" | "align" | "sweep" | "settle" | "active" | "fault";
 
-export type KnobSimpleOp = "enable" | "disable" | "clear" | "zero" | "pulse" | "save" | "wheel_enable" | "wheel_disable";
+export type KnobSimpleOp = "calibrate_cogging" | "enable" | "disable" | "clear" | "zero" | "pulse" | "save" | "wheel_enable" | "wheel_disable";
 
 export type KnobSnapshot = KnobSnapshot_Serialize | KnobSnapshot_Deserialize;
 
@@ -911,7 +1036,8 @@ export type KnobTelemetry_Deserialize = {
 	firmware?: string | null,
 	current_sampling?: string | null,
 	detent_profile?: string | null,
-	detent_limits?: KnobDetentLimits | null,
+	detent_limits?: KnobDetentLimits_Deserialize | null,
+	current_observer?: KnobCurrentObserver_Deserialize | null,
 	pwm_profile?: string | null,
 	mode_count?: number | null,
 	modes?: string[] | null,
@@ -922,6 +1048,8 @@ export type KnobTelemetry_Deserialize = {
 	reference_defaults?: { [key in string]: KnobReferenceModeConfig_Deserialize } | null,
 	live_haptics_config?: boolean | null,
 	usb_wheel?: KnobUsbWheel_Deserialize | null,
+	cogging?: KnobCoggingTelemetry | null,
+	cogging_report?: KnobCoggingReport | null,
 	frictionless?: KnobFrictionlessTelemetry_Deserialize | null,
 	calibration_quality?: KnobCalibrationQuality_Deserialize | null,
 	calibration_report?: KnobCalibrationReport_Deserialize | null,
@@ -945,6 +1073,9 @@ export type KnobTelemetry_Deserialize = {
 	bus_voltage?: number | null,
 	bus_voltage_valid?: boolean | null,
 	bus_voltage_age_us?: number | null,
+	bus_voltage_comparisons?: number | null,
+	bus_voltage_raw_steps?: number | null,
+	bus_voltage_filtered_steps?: number | null,
 	bus_voltage_raw?: number | null,
 	bus_voltage_adc_mv?: number | null,
 	bus_voltage_measured?: number | null,
@@ -991,7 +1122,7 @@ export type KnobTelemetry_Deserialize = {
 	fault_current_valid?: boolean | null,
 	fault_currents?: number[] | null,
 	fault_current_trip_limit?: number | null,
-	fault_motion?: KnobFaultMotion | null,
+	fault_motion?: KnobFaultMotion_Deserialize | null,
 	fault_sample?: KnobFaultSample_Deserialize | null,
 	weak_magnet_allowed?: boolean | null,
 	hardware_detail?: string | null,
@@ -1037,6 +1168,9 @@ export type KnobTelemetry_Deserialize = {
 	currents: number[],
 	sense_volts: number[],
 	offsets: number[],
+	offset_noise_a?: number[] | null,
+	offset_drift_a?: number[] | null,
+	endstop_released_turns?: number | null,
 	duty: number[],
 	config: KnobConfig_Deserialize,
 	calibration: KnobCalibration,
@@ -1054,7 +1188,8 @@ export type KnobTelemetry_Serialize = {
 	firmware?: string,
 	current_sampling?: string,
 	detent_profile?: string,
-	detent_limits?: KnobDetentLimits,
+	detent_limits?: KnobDetentLimits_Serialize,
+	current_observer?: KnobCurrentObserver_Serialize,
 	pwm_profile?: string,
 	mode_count?: number,
 	modes?: string[],
@@ -1065,6 +1200,8 @@ export type KnobTelemetry_Serialize = {
 	reference_defaults?: { [key in string]: KnobReferenceModeConfig_Serialize },
 	live_haptics_config?: boolean,
 	usb_wheel?: KnobUsbWheel_Serialize,
+	cogging?: KnobCoggingTelemetry,
+	cogging_report?: KnobCoggingReport,
 	frictionless?: KnobFrictionlessTelemetry_Serialize,
 	calibration_quality?: KnobCalibrationQuality_Serialize,
 	calibration_report?: KnobCalibrationReport_Serialize,
@@ -1088,6 +1225,9 @@ export type KnobTelemetry_Serialize = {
 	bus_voltage?: number,
 	bus_voltage_valid?: boolean,
 	bus_voltage_age_us?: number,
+	bus_voltage_comparisons?: number,
+	bus_voltage_raw_steps?: number,
+	bus_voltage_filtered_steps?: number,
 	bus_voltage_raw?: number,
 	bus_voltage_adc_mv?: number,
 	bus_voltage_measured?: number,
@@ -1134,7 +1274,7 @@ export type KnobTelemetry_Serialize = {
 	fault_current_valid?: boolean,
 	fault_currents?: number[],
 	fault_current_trip_limit?: number,
-	fault_motion?: KnobFaultMotion,
+	fault_motion?: KnobFaultMotion_Serialize,
 	fault_sample?: KnobFaultSample_Serialize,
 	weak_magnet_allowed?: boolean,
 	hardware_detail?: string,
@@ -1180,6 +1320,9 @@ export type KnobTelemetry_Serialize = {
 	currents: number[],
 	sense_volts: number[],
 	offsets: number[],
+	offset_noise_a?: number[],
+	offset_drift_a?: number[],
+	endstop_released_turns?: number,
 	duty: number[],
 	config: KnobConfig_Serialize,
 	calibration: KnobCalibration,
@@ -1544,6 +1687,7 @@ export type ProbeConfig = ProbeConfig_Serialize | ProbeConfig_Deserialize;
 export type ProbeConfig_Deserialize = {
 	probeId: string,
 	chip: TargetSelection,
+	stlinkOnly?: boolean,
 	speedKhz: number,
 	connectUnderReset: boolean,
 	expectedTarget?: TargetIdentity | null,
@@ -1554,6 +1698,7 @@ export type ProbeConfig_Deserialize = {
 export type ProbeConfig_Serialize = {
 	probeId: string,
 	chip: TargetSelection,
+	stlinkOnly: boolean,
 	speedKhz: number,
 	connectUnderReset: boolean,
 	expectedTarget: TargetIdentity | null,

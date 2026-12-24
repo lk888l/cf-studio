@@ -2,8 +2,8 @@ import { useEffect, useRef, useState } from "react";
 
 // Keep text local while typing (including empty/partial numeric input). Device
 // acknowledgements update the display only after editing has finished.
-export function KnobNumberInput({ value, onChange, onCommit, ...props }: {
-  value: number; onChange: (value: number) => void; onCommit?: (delay?: number) => void;
+export function KnobNumberInput({ value, onChange, onCommit, onSubmit, ...props }: {
+  value: number; onChange: (value: number) => void; onCommit?: (delay?: number) => void; onSubmit?: () => void;
   "aria-label": string; id?: string; min?: number; max?: number; step?: number; disabled?: boolean;
 }) {
   const display = Number.isFinite(value) ? String(Number(value.toPrecision(8))) : "";
@@ -15,7 +15,7 @@ export function KnobNumberInput({ value, onChange, onCommit, ...props }: {
     onBlur={() => { focused.current = false; stepping.current = false; onCommit?.(); setText(display); }}
     onKeyDown={event => {
       stepping.current = event.key === "ArrowUp" || event.key === "ArrowDown";
-      if (event.key === "Enter") { event.preventDefault(); onCommit?.(); }
+      if (event.key === "Enter") { event.preventDefault(); onCommit?.(); onSubmit?.(); }
     }}
     onKeyUp={() => { stepping.current = false; }}
     onChange={event => {

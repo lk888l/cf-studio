@@ -1699,6 +1699,8 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn serial_session_handshakes_clears_partial_input_and_isolates_old_ids() {
+        use serialport::SerialPort;
+
         let (mut peer, slave) = serialport::TTYPort::pair().unwrap();
         peer.set_timeout(Duration::from_secs(2)).unwrap();
         let path = slave.name().unwrap();

@@ -1,6 +1,7 @@
 # 前端依赖与构建结果
 node_modules/
 dist/
+dist-programmer/
 .vite/
 .pnpm-store/
 .npm-cache/

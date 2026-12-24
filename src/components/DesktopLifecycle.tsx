@@ -67,7 +67,7 @@ export function DesktopLifecycle() {
   if (!request) return error ? <aside className="storage-warning" role="alert">窗口关闭服务暂不可用：{error}</aside> : null;
   const action = request.action === "background" ? "进入后台" : request.action === "quit" ? "退出程序" : "关闭窗口";
   return <dialog ref={dialog} className="storage-dialog storage-close-dialog" aria-labelledby="storage-close-title" aria-describedby="storage-close-description" onCancel={(event) => { event.preventDefault(); if (!busy) void cancel(); }}>
-      {busy ? <LoaderCircle size={25} className="pet-spin" /> : <AlertTriangle size={25} />}
+      {busy ? <LoaderCircle size={25} className="spin" /> : <AlertTriangle size={25} />}
       <h2 id="storage-close-title">{busy ? `正在保存，准备${action}` : "有修改尚未保存"}</h2>
       <p id="storage-close-description">{busy ? "等待本次配置写入完成。" : error}</p>
       {!busy && <><p>重试保存，或放弃未保存的修改后继续。旧配置文件会保留。</p><div className="storage-dialog-actions">

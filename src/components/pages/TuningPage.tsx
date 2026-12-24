@@ -105,11 +105,7 @@ export function TuningPage({ connected, remote = false, writesUnlocked, draft, a
     <ParameterRow key={`${definition.id}-${editRevision}`} definition={definition} value={draft[definition.id] ?? definition.defaultValue} previous={applied[definition.id]} requested={requestedIds.includes(definition.id)} sending={sending} unavailable={!writesUnlocked || (remote && (definition.id === "legHeight" || definition.id === "rollBias"))} onChange={onChange} onSend={onSendOne} onAuto={onRestoreAuto} onValidity={onValidity} />
   );
 
-  const saveButton = (label: string): ReactNode => (
-    <button className="text-button workbench-save" type="button" aria-label={label + "：保存设备参数到 Flash"} disabled={sending || saving || Boolean(saveUnavailableReason)} title={saveUnavailableReason ?? "保存设备当前全部可持久化参数，不下发本地草稿"} onClick={onSaveToFlash}>
-      <Save size={14} />{saving ? "等待保存回执…" : "保存到 Flash"}
-    </button>
-  );
+  const hasUnsavedRamChanges = requestedIds.length > 0;
 
   return (
     <div className="page-stack motion-workbench">
@@ -117,28 +113,33 @@ export function TuningPage({ connected, remote = false, writesUnlocked, draft, a
         <div><span className="section-kicker">MOTION WORKBENCH</span><h1>运动工作台</h1><p>重心、腿高、PID 与方向控制，就在这一页。</p></div>
         <div className="heading-actions">
           <button className="secondary-button" type="button" disabled={sending} onClick={() => { setInvalidIds([]); setEditRevision((value) => value + 1); onResetDraft(); }}><RotateCcw size={16} />重置草稿</button>
+          <button
+            className={`secondary-button workbench-flash-save${hasUnsavedRamChanges ? " has-changes" : ""}`}
+            type="button"
+            disabled={sending || saving || Boolean(saveUnavailableReason)}
+            title={saveUnavailableReason ?? "保存设备当前全部可持久化参数到 Flash（含 PID、偏置、腿高与自适应开关），不下发未发送的本地草稿"}
+            onClick={onSaveToFlash}
+          >
+            <Save size={16} />{saving ? "保存中…" : "保存到 Flash"}
+          </button>
           <button className="primary-button" type="button" disabled={!writesUnlocked || sending || pendingPid.length === 0 || invalidIds.some((id) => parameterDefinitions.find((item) => item.id === id)?.group !== "geometry")} onClick={() => onSendMany(pendingPid)}><CloudUpload size={17} />{saving ? "正在保存…" : sending ? "处理中…" : "下发待更新 PID"}<b>{pendingPid.length}</b></button>
         </div>
       </section>
       {notice && <div className="inline-notice" role="status"><Info size={17} />{notice}</div>}
+      {saveNotice && <div className="inline-notice" role="status"><Info size={17} />{saveNotice}</div>}
       {!connected && <div className="workbench-hint">在顶部选择设备并连接即可下发；离线也可以编辑参数、保存档案。</div>}
       {connected && !writesUnlocked && <div className="readonly-banner">当前连接为只读，可查看遥测、编辑草稿和保存档案。</div>}
       {remote && <div className="workbench-hint">遥控器模式可无线下发 PID、重心偏置与自适应腿高开关；运动和共同腿高使用实体摇杆，当前链路不回传遥测。</div>}
       {featurePanel}
-      <div className="workbench-hint workbench-save-hint">
-        <strong>保存到设备：</strong>先下发并确认调试效果，再点击任一组的“保存到 Flash”。固件会一起保存当前设备的 PID、机身偏置、自适应腿高角度中心、共同腿高、自动模式和自适应腿高开关；未下发的草稿与本地轮半径不会写入设备。
-        {saveUnavailableReason && <span>{saveUnavailableReason}</span>}
-      </div>
-      {saveNotice && <div className="inline-notice" role="status"><Info size={17} />{saveNotice}</div>}
 
       <div className="workbench-layout">
         <div className="workbench-settings">
           <LiquidGlass as="section" variant="panel" className="workbench-group workbench-body glass-card" aria-label="机身重心与腿高">
-            <div className="workbench-group__heading"><div><span className="section-kicker">BODY & BALANCE</span><h2>机身与重心</h2></div><div className="workbench-group__actions">{saveButton("机身与重心")}</div></div>
+            <div className="workbench-group__heading"><div><span className="section-kicker">BODY & BALANCE</span><h2>机身与重心</h2></div></div>
             <div className="workbench-body__parameters">
               {bodyParameterIds.map((id) => parameterDefinitions.find((item) => item.id === id)).filter((item): item is ParameterDefinition => Boolean(item)).map(row)}
             </div>
-            <p className="workbench-footnote">角度中心是横滚零点偏置：原始横滚角 + 角度中心 = 补偿后横滚角。例如期望中点处原始角度为 +2.5°，则设置 −2.5°；下发后可随本组“保存到 Flash”一起保存。</p>
+            <p className="workbench-footnote">角度中心是横滚零点偏置：原始横滚角 + 角度中心 = 补偿后横滚角。下发确认效果后，点击页头“保存到 Flash”统一持久化全部设备参数。</p>
             {remote && <p className="workbench-footnote">共同腿高和角度中心仅可编辑本地草稿；请直连小车后下发。</p>}
           </LiquidGlass>
           <div className="workbench-pid-grid">
@@ -147,13 +148,13 @@ export function TuningPage({ connected, remote = false, writesUnlocked, draft, a
               const pending = definitions.filter((item) => pendingPid.includes(item.id)).map((item) => item.id);
               return (
                 <LiquidGlass as="section" variant="panel" className="workbench-group glass-card" key={group.id} aria-label={`${group.label} PID`}>
-                  <div className="workbench-group__heading"><div><h2>{group.label}</h2><p>{group.description}</p></div><div className="workbench-group__actions"><button className="text-button" type="button" disabled={!writesUnlocked || sending || pending.length === 0 || definitions.some((item) => invalidIds.includes(item.id))} onClick={() => onSendMany(pending)}>下发本组</button>{saveButton(group.label)}</div></div>
+                  <div className="workbench-group__heading"><div><h2>{group.label}</h2><p>{group.description}</p></div><div className="workbench-group__actions"><button className="text-button" type="button" disabled={!writesUnlocked || sending || pending.length === 0 || definitions.some((item) => invalidIds.includes(item.id))} onClick={() => onSendMany(pending)}>下发本组</button></div></div>
                   {definitions.map(row)}
                 </LiquidGlass>
               );
             })}
           </div>
-          <p className="workbench-footnote">修改数值只更新草稿，点击“下发”才写入设备 RAM。“已请求”表示发送记录；只有收到固件保存成功回执，才表示设备已写入 Flash。保存依赖支持 save 的固件，不会自动重试。</p>
+          <p className="workbench-footnote">修改数值只更新草稿，点击“下发”才写入设备 RAM；点击页头“保存到 Flash”会一起保存当前设备中的 PID、偏置、腿高与自适应腿高开关（不自动下发未提交草稿）。{saveUnavailableReason ? ` 当前不可保存：${saveUnavailableReason}` : ""}</p>
         </div>
         <aside className="workbench-live" aria-label="实时控制与反馈">{controlPanel}{telemetryPanel}</aside>
       </div>

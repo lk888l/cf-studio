@@ -40,6 +40,7 @@ import {
   type WriteReport,
 } from "../../lib/nfc";
 import { comparisonReducer, emptyComparisonWorkspace } from "../../lib/nfc-comparison";
+import { ConfirmDialog } from "../ConfirmDialog";
 import { NfcComparePage } from "./NfcComparePage";
 import { LiquidGlass } from "../LiquidGlass";
 import type { SerialPortOption } from "../../types";
@@ -87,6 +88,7 @@ export function NfcStudio({ onBack }: { onBack: () => void }) {
   const [uidConfirmed, setUidConfirmed] = useState(false);
   const [importText, setImportText] = useState("");
   const [showImport, setShowImport] = useState(false);
+  const [confirmLeave, setConfirmLeave] = useState(false);
   const operation = useRef(0);
 
   const connected = snapshot.mode === "serial";
@@ -297,11 +299,26 @@ export function NfcStudio({ onBack }: { onBack: () => void }) {
       return;
     }
     if (connected) {
-      setError("请先断开读卡器再返回产品首页。");
+      setConfirmLeave(true);
       return;
     }
     onBack();
   }, [busy, connected, onBack]);
+
+  const confirmDisconnectAndLeave = useCallback(async (): Promise<void> => {
+    setConfirmLeave(false);
+    setBusy(true);
+    setError(null);
+    try {
+      setSnapshot(await nfcGateway.disconnect());
+      setProgress(null);
+      onBack();
+    } catch (reason) {
+      setError(errorText(reason));
+    } finally {
+      setBusy(false);
+    }
+  }, [onBack]);
 
   const unresolvedSectors = useMemo(
     () => (dump ? dump.sectors.filter((sector) => !sector.resolved || !sector.keyA || !sector.keyB || dump.units.some((unit) => unit.sector === sector.index && !unit.data)) : []),
@@ -529,6 +546,15 @@ export function NfcStudio({ onBack }: { onBack: () => void }) {
           {page === "help" && <HelpPage />}
         </main>
       </div>
+      <ConfirmDialog
+        open={confirmLeave}
+        title="断开 PN532 读卡器并返回产品库？"
+        description="返回产品库将先释放当前读卡器串口连接。"
+        confirmLabel="断开并返回"
+        busy={busy}
+        onCancel={() => setConfirmLeave(false)}
+        onConfirm={() => { void confirmDisconnectAndLeave(); }}
+      />
     </div>
   );
 }

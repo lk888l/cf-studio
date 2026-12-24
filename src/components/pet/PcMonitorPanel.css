@@ -1,11 +1,6 @@
-.pet-workbench-tabs { display: flex; gap: 4px; width: fit-content; margin: 0 18px 0 36px; padding: 4px; border: 1px solid #e7dfef; border-radius: 12px; background: #ffffffa6; }
-.pet-workbench-tabs button { display: flex; align-items: center; justify-content: center; gap: 7px; min-width: 105px; padding: 9px 16px; border: 0; border-radius: 8px; color: #94829f; background: none; font-size: 11px; }
-.pet-workbench-tabs button.is-active { color: #fff; background: #8c77ac; box-shadow: 0 3px 10px #8870a329; }
-.pet-workbench-tabs button:disabled { opacity: .5; }
 .pet-monitor-sidebar { display: flex; flex: 1; flex-direction: column; align-items: flex-start; padding: 18px 10px; color: #9b8baa; }
 .pet-monitor-sidebar h2 { margin: 15px 0 12px; color: #796888; font-size: 14px; }
 .pet-monitor-sidebar p { font-size: 11px; line-height: 1.9; }
-.pc-monitor-panel { padding-top: 25px; }
 .pc-monitor-panel .pet-fullscreen-tag { display: flex; align-items: center; gap: 7px; }
 .pc-monitor-setup { margin-bottom: 18px; }
 .pc-monitor-badge { display: inline-flex; align-items: center; gap: 7px; padding: 7px 10px; border-radius: 20px; background: #f0edf5; color: #8d7c9d; white-space: nowrap; font-size: 10px; }
@@ -76,6 +71,6 @@
 .pc-monitor-resource-grid dd { margin: 12px 0 8px; color: #716080; font-size: clamp(19px, 2vw, 25px); font-variant-numeric: tabular-nums; }
 .pc-monitor-resource-grid small { color: #a08eaf; font-size: 9px; }
 @media (max-width: 1150px) { .pc-monitor-fields { grid-template-columns: 1fr 1.4fr; } .pc-monitor-details { grid-template-columns: 1fr; } }
-@media (max-width: 950px) { .pet-monitor-sidebar { padding: 6px 12px; } .pet-monitor-sidebar > svg, .pet-monitor-sidebar h2 { display: none; } .pet-monitor-sidebar p { margin: 0; } .pet-workbench-tabs { margin: 12px 18px 0; } }
+@media (max-width: 950px) { .pet-monitor-sidebar { padding: 6px 12px; } .pet-monitor-sidebar > svg, .pet-monitor-sidebar h2 { display: none; } .pet-monitor-sidebar p { margin: 0; } }
 @media (max-width: 650px) { .pc-monitor-preferences { grid-template-columns: 1fr; } .pc-monitor-resource-grid { gap: 7px; } .pc-monitor-resource-grid > div { padding: 10px; } .pc-monitor-resource-grid dd { font-size: 17px; } .pc-monitor-status-actions { flex-direction: column; align-items: stretch; } }
 @media (max-width: 520px) { .pc-monitor-fields { grid-template-columns: 1fr; } .pc-monitor-metrics { gap: 7px; } .pc-metric { padding: 13px 10px; border-radius: 13px; } .pc-metric > strong { font-size: 25px; margin-block: 14px; } .pc-metric > div > svg { width: 14px; } .pc-metric > small { font-size: 9px; } .pc-monitor-setup-note { flex-direction: column; gap: 3px; } .pc-monitor-badge { font-size: 9px; padding: 6px 8px; } .pc-monitor-status { bottom: 10px; right: 12px; gap: 8px; padding: 10px; } }

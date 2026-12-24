@@ -1,12 +1,13 @@
 import {
-  ArrowLeft, Cable, Check, Copy, Download, Eraser, FileUp, Heart,
-  ImagePlus, LoaderCircle, Moon, MousePointer2, Paintbrush, Pause,
-  PawPrint, Play, Plus, RefreshCw, RotateCcw, Save, Smile, Sparkles,
+  ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Cable, Check, Copy, Download, Eraser, FileUp, FlipHorizontal2, Heart,
+  ImagePlus, Layers, LoaderCircle, Moon, MousePointer2, Paintbrush, Pause,
+  PawPrint, Play, Plus, Redo2, RefreshCw, RotateCcw, Save, Smile, Sparkles,
   Trash2, Unplug, Upload, Wifi, X,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ChangeEvent, KeyboardEvent, PointerEvent } from "react";
 import { isTauriRuntime } from "../../lib/device";
+import { monitorConnectionLabel, usePcMonitor } from "../../lib/pc-monitor";
 import { PetCancelled, petGateway } from "../../lib/pet";
 import { registerStorageFlusher } from "../../lib/user-storage";
 import {
@@ -17,21 +18,55 @@ import {
 import type { PetAction, PetProject, PetStyle } from "../../lib/pet-model";
 import type { SerialPortOption } from "../../types";
 import { C3OtaPanel } from "./C3OtaPanel";
+import type { C3OtaStatusSummary } from "./C3OtaPanel";
 import { PcMonitorPanel } from "./PcMonitorPanel";
+import { BackgroundButton } from "../BackgroundButton";
+import { ConfirmDialog } from "../ConfirmDialog";
 import { LiquidGlass } from "../LiquidGlass";
 import "./PetStudio.css";
 
 const errorText = (reason: unknown): string => reason instanceof Error ? reason.message : String(reason);
 const initialPresetThumbnails = PET_PRESETS.map((preset) => ({ ...preset, thumbnail: blankPetFrame() }));
 
-function paintCanvas(canvas: HTMLCanvasElement, frame: string): void {
+function paintCanvas(canvas: HTMLCanvasElement, frame: string, onionFrame?: string | null): void {
   const context = canvas.getContext("2d");
   if (!context) return;
   const bytes = petFrameBytes(frame);
   context.fillStyle = "#111c26";
   context.fillRect(0, 0, PET_WIDTH, PET_HEIGHT);
+  if (onionFrame) {
+    const prevBytes = petFrameBytes(onionFrame);
+    context.fillStyle = "rgba(116, 210, 185, 0.24)";
+    for (let y = 0; y < PET_HEIGHT; y++) for (let x = 0; x < PET_WIDTH; x++) if (pixelOn(prevBytes, x, y)) context.fillRect(x, y, 1, 1);
+  }
   context.fillStyle = "#dafcea";
   for (let y = 0; y < PET_HEIGHT; y++) for (let x = 0; x < PET_WIDTH; x++) if (pixelOn(bytes, x, y)) context.fillRect(x, y, 1, 1);
+}
+
+function flipFrameHorizontal(frame: string): string {
+  const source = petFrameBytes(frame);
+  const next = new Uint8Array(PET_FRAME_BYTES);
+  for (let y = 0; y < PET_HEIGHT; y++) {
+    for (let x = 0; x < PET_WIDTH; x++) {
+      if (pixelOn(source, x, y)) setPetPixel(next, PET_WIDTH - 1 - x, y, true);
+    }
+  }
+  return petFrameHex(next);
+}
+
+function shiftFrame(frame: string, dx: number, dy: number): string {
+  const source = petFrameBytes(frame);
+  const next = new Uint8Array(PET_FRAME_BYTES);
+  for (let y = 0; y < PET_HEIGHT; y++) {
+    for (let x = 0; x < PET_WIDTH; x++) {
+      const sx = x - dx;
+      const sy = y - dy;
+      if (sx >= 0 && sx < PET_WIDTH && sy >= 0 && sy < PET_HEIGHT && pixelOn(source, sx, sy)) {
+        setPetPixel(next, x, y, true);
+      }
+    }
+  }
+  return petFrameHex(next);
 }
 
 function PetPixels({ frame, label, className = "" }: { frame: string; label: string; className?: string }) {
@@ -71,6 +106,12 @@ export function PetStudio({ onBack }: { onBack: () => void }) {
   const storedDraftRef = useRef<PetProject | null>(loadStoredPetProject());
   const [tab, setTab] = useState<"pet" | "monitor" | "ota">("pet");
   const [otaBusy, setOtaBusy] = useState(false);
+  const [otaStatus, setOtaStatus] = useState<C3OtaStatusSummary>({
+    label: "Wi-Fi · 未读取设备",
+    online: false,
+    busy: false,
+  });
+  const monitor = usePcMonitor();
   const [project, setProject] = useState<PetProject>(() => storedDraftRef.current ?? newPetProject());
   const [presetThumbnails, setPresetThumbnails] = useState(initialPresetThumbnails);
   const [style, setStyle] = useState<PetStyle>(4);
@@ -80,7 +121,10 @@ export function PetStudio({ onBack }: { onBack: () => void }) {
   const [previewIndex, setPreviewIndex] = useState(0);
   const [tool, setTool] = useState<"draw" | "erase">("draw");
   const [grid, setGrid] = useState(true);
+  const [onionSkin, setOnionSkin] = useState(true);
   const [history, setHistory] = useState<string[]>([]);
+  const [redoHistory, setRedoHistory] = useState<string[]>([]);
+  const [confirmLeave, setConfirmLeave] = useState(false);
   const [snapshot, setSnapshot] = useState(petGateway.snapshot);
   const [ports, setPorts] = useState<SerialPortOption[]>([]);
   const [portName, setPortName] = useState("");
@@ -109,6 +153,7 @@ export function PetStudio({ onBack }: { onBack: () => void }) {
   const keyboardCursor = useRef({ x: 32, y: 16 });
   const animation = project.actions[action];
   const currentFrame = animation.frames[frameIndex] ?? blankPetFrame();
+  const previousFrame = onionSkin && frameIndex > 0 ? animation.frames[frameIndex - 1] ?? null : null;
   const previewAnimation = animation.frames.length ? animation : project.actions.idle;
   const previewFrame = previewAnimation.frames[(playing ? previewIndex : frameIndex) % Math.max(previewAnimation.frames.length, 1)] ?? blankPetFrame();
   const frameCount = petFrameCount(project);
@@ -160,7 +205,7 @@ export function PetStudio({ onBack }: { onBack: () => void }) {
     }, 350);
     return () => clearTimeout(timer);
   }, [project]);
-  useEffect(() => { if (canvasRef.current) paintCanvas(canvasRef.current, currentFrame); }, [currentFrame]);
+  useEffect(() => { if (canvasRef.current) paintCanvas(canvasRef.current, currentFrame, previousFrame); }, [currentFrame, previousFrame]);
   useEffect(() => {
     if (!playing || previewAnimation.frames.length < 2) return;
     const timer = setInterval(() => setPreviewIndex((index) => index + 1), previewAnimation.interval);
@@ -183,10 +228,13 @@ export function PetStudio({ onBack }: { onBack: () => void }) {
   useEffect(() => { void run("查找 USB 串口", refreshPorts); }, [run, refreshPorts]);
 
   function changeAction(next: PetAction) {
-    setAction(next); setFrameIndex(0); setPreviewIndex(0); setHistory([]); setImageName("");
+    setAction(next); setFrameIndex(0); setPreviewIndex(0); setHistory([]); setRedoHistory([]); setImageName("");
   }
-  function replaceFrame(frame: string, remember = true) {
-    if (remember) setHistory((previous) => [...previous, currentFrame].slice(-30));
+  const replaceFrame = useCallback((frame: string, remember = true) => {
+    if (remember) {
+      setHistory((previous) => [...previous, currentFrame].slice(-30));
+      setRedoHistory([]);
+    }
     setProject((previous) => {
       const old = previous.actions[action];
       const frames = [...old.frames];
@@ -197,7 +245,40 @@ export function PetStudio({ onBack }: { onBack: () => void }) {
       return { ...previous, actions: { ...previous.actions, [action]: { ...old, frames } } };
     });
     setStyle(4);
-  }
+  }, [action, currentFrame, frameIndex]);
+  const undo = useCallback(() => {
+    if (!history.length || active.current) return;
+    const previous = history[history.length - 1];
+    if (!previous) return;
+    setRedoHistory((items) => [...items, currentFrame].slice(-30));
+    setHistory((items) => items.slice(0, -1));
+    replaceFrame(previous, false);
+  }, [currentFrame, history, replaceFrame]);
+  const redo = useCallback(() => {
+    if (!redoHistory.length || active.current) return;
+    const next = redoHistory[redoHistory.length - 1];
+    if (!next) return;
+    setHistory((items) => [...items, currentFrame].slice(-30));
+    setRedoHistory((items) => items.slice(0, -1));
+    replaceFrame(next, false);
+  }, [currentFrame, redoHistory, replaceFrame]);
+  useEffect(() => {
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (tab !== "pet") return;
+      const target = event.target as HTMLElement | null;
+      if (target?.matches("input, textarea, select") || target?.isContentEditable) return;
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "z") {
+        event.preventDefault();
+        if (event.shiftKey) redo();
+        else undo();
+      } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "y") {
+        event.preventDefault();
+        redo();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [redo, tab, undo]);
   function loadProject(next: PetProject, nextStyle: PetStyle = 4) {
     setProject(next); setStyle(nextStyle); changeAction("idle"); setError("");
   }
@@ -215,13 +296,13 @@ export function PetStudio({ onBack }: { onBack: () => void }) {
     if (animation.frames.length >= 4 || frameCount >= PET_MAX_FRAMES) return;
     const frames = [...animation.frames, copy ? currentFrame : blankPetFrame()];
     setProject((previous) => ({ ...previous, actions: { ...previous.actions, [action]: { ...previous.actions[action], frames } } }));
-    setFrameIndex(frames.length - 1); setHistory([]); setStyle(4);
+    setFrameIndex(frames.length - 1); setHistory([]); setRedoHistory([]); setStyle(4);
   }
   function deleteFrame() {
     if (!animation.frames.length || (action === "idle" && animation.frames.length === 1)) return;
     const frames = animation.frames.filter((_, index) => index !== frameIndex);
     setProject((previous) => ({ ...previous, actions: { ...previous.actions, [action]: { ...previous.actions[action], frames } } }));
-    setFrameIndex(Math.max(0, frameIndex - 1)); setHistory([]); setStyle(4);
+    setFrameIndex(Math.max(0, frameIndex - 1)); setHistory([]); setRedoHistory([]); setStyle(4);
   }
   function point(event: PointerEvent<HTMLCanvasElement>) {
     const rect = event.currentTarget.getBoundingClientRect();
@@ -236,11 +317,13 @@ export function PetStudio({ onBack }: { onBack: () => void }) {
     replaceFrame(petFrameHex(drawing.bytes), false);
   }
   function pointerDown(event: PointerEvent<HTMLCanvasElement>) {
-    if (active.current || event.button !== 0 || (!animation.frames.length && frameCount >= PET_MAX_FRAMES)) return;
+    if (active.current || (event.button !== 0 && event.button !== 2) || (!animation.frames.length && frameCount >= PET_MAX_FRAMES)) return;
     event.preventDefault(); event.currentTarget.focus(); event.currentTarget.setPointerCapture(event.pointerId);
     const { x, y } = point(event);
     setHistory((previous) => [...previous, currentFrame].slice(-30));
-    stroke.current = { pointerId: event.pointerId, x, y, bytes: petFrameBytes(currentFrame), on: tool === "draw" };
+    setRedoHistory([]);
+    const drawOn = event.button === 2 ? false : tool === "draw";
+    stroke.current = { pointerId: event.pointerId, x, y, bytes: petFrameBytes(currentFrame), on: drawOn };
     drawTo(x, y);
   }
   function keyboardDraw(event: KeyboardEvent<HTMLCanvasElement>) {
@@ -313,6 +396,11 @@ export function PetStudio({ onBack }: { onBack: () => void }) {
     changeAction(next); setPlaying(true);
     if (snapshot.connected) void run(`让宠物${PET_ACTION_LABELS[next]}`, async () => { await petGateway.command(`pet action ${next}`); setDeviceAction(next); });
   }
+  function selectTab(next: "pet" | "monitor" | "ota") {
+    if (next === tab) return;
+    if (tab === "ota") setOtaStatus({ label: "Wi-Fi · 未读取设备", online: false, busy: false });
+    setTab(next);
+  }
   function back() {
     if (active.current) return;
     void run("保存工程并释放 USB 串口", async () => {
@@ -325,7 +413,7 @@ export function PetStudio({ onBack }: { onBack: () => void }) {
 
   return <div className="pet-studio">
     <LiquidGlass as="aside" className="pet-sidebar">
-      <button type="button" className="pet-back" disabled={Boolean(busy) || otaBusy} onClick={back}><ArrowLeft size={16} />返回产品库</button>
+      <button type="button" className="pet-back" disabled={Boolean(busy) || otaBusy} onClick={() => { if (snapshot.connected) setConfirmLeave(true); else back(); }}><ArrowLeft size={16} />返回产品库</button>
       <div className="pet-brand"><span><PawPrint size={27} /></span><div><strong>Pet Studio</strong><small>ESP32-C3 · 像素陪伴</small></div></div>
       {tab === "pet" ? <>
       <div className="pet-sidebar-heading">领养一个小伙伴 <Sparkles size={14} /></div>
@@ -342,10 +430,94 @@ export function PetStudio({ onBack }: { onBack: () => void }) {
     </LiquidGlass>
 
     <main className="pet-workspace">
-      <LiquidGlass as="header" className="pet-topbar"><span>设备控制中心 <span>/</span> ESP32-C3 工作台</span>{tab === "pet" && <span className="pet-save-state"><Save size={13} />{savePending ? "正在保存草稿…" : saved ? "草稿已自动保存" : "草稿未保存，请检查名称或导出备份"}</span>}</LiquidGlass>
-      <nav className="pet-workbench-tabs" aria-label="ESP32-C3 工作台功能"><button type="button" className={tab === "pet" ? "is-active" : ""} aria-pressed={tab === "pet"} disabled={Boolean(busy) || otaBusy} onClick={() => setTab("pet")}><PawPrint size={15} />桌宠</button><button type="button" className={tab === "monitor" ? "is-active" : ""} aria-pressed={tab === "monitor"} disabled={Boolean(busy) || otaBusy} onClick={() => setTab("monitor")}><Wifi size={15} />电脑监控</button><button type="button" className={tab === "ota" ? "is-active" : ""} aria-pressed={tab === "ota"} disabled={Boolean(busy) || otaBusy} onClick={() => setTab("ota")}><Upload size={15}/>固件升级</button></nav>
+      <LiquidGlass as="header" className="pet-topbar">
+        <div className="pet-topbar-left">
+          {tab === "pet" && (
+            <span
+              className={`pet-save-state${!saved && !savePending ? " is-warning" : ""}`}
+              title={savePending ? "正在保存草稿…" : saved ? "草稿已自动保存" : "草稿未保存，请检查名称或导出备份"}
+            >
+              <Save size={13} />
+              <span>{savePending ? "正在保存…" : saved ? "草稿已自动保存" : "草稿未保存"}</span>
+            </span>
+          )}
+        </div>
+        <nav className="pet-workbench-tabs" aria-label="ESP32-C3 工作台功能">
+          <button
+            type="button"
+            className={tab === "pet" ? "is-active" : ""}
+            aria-pressed={tab === "pet"}
+            disabled={Boolean(busy) || otaBusy}
+            onClick={() => selectTab("pet")}
+          >
+            <PawPrint size={15} />
+            <span>桌宠</span>
+            {snapshot.connected && <i className="pet-tab-dot is-online" aria-hidden="true" />}
+          </button>
+          <button
+            type="button"
+            className={tab === "monitor" ? "is-active" : ""}
+            aria-pressed={tab === "monitor"}
+            disabled={Boolean(busy) || otaBusy}
+            onClick={() => selectTab("monitor")}
+          >
+            <Wifi size={15} />
+            <span>电脑监控</span>
+            {monitor.running && (
+              <i className={`pet-tab-dot${monitor.connected ? " is-online" : " is-pending"}`} aria-hidden="true" />
+            )}
+          </button>
+          <button
+            type="button"
+            className={tab === "ota" ? "is-active" : ""}
+            aria-pressed={tab === "ota"}
+            disabled={Boolean(busy) || otaBusy}
+            onClick={() => selectTab("ota")}
+          >
+            <Upload size={15} />
+            <span>固件升级</span>
+            {(otaBusy || otaStatus.online) && (
+              <i className={`pet-tab-dot${otaBusy ? " is-busy" : " is-online"}`} aria-hidden="true" />
+            )}
+          </button>
+        </nav>
+        <div className="pet-topbar-right">
+          {tab === "pet" && (
+            <span
+              className={`pet-topbar-pill${snapshot.connected ? " is-online" : ""}`}
+              title={snapshot.connected ? `USB 已连接 · ${snapshot.portName ?? "ESP32-C3"}` : "本地创作模式（未连接 USB）"}
+            >
+              <i aria-hidden="true" />
+              <span>{snapshot.connected ? (snapshot.portName ?? "USB 已连接") : "本地创作"}</span>
+            </span>
+          )}
+          {tab === "monitor" && (
+            <>
+              <span
+                className={`pet-topbar-pill${monitor.connected ? " is-online" : monitor.running ? " is-pending" : ""}`}
+                role="status"
+                title={monitor.targetIp ? `${monitorConnectionLabel(monitor)} · ${monitor.targetIp}` : monitorConnectionLabel(monitor)}
+              >
+                <i aria-hidden="true" />
+                <span>{monitorConnectionLabel(monitor)}</span>
+              </span>
+              <BackgroundButton compact />
+            </>
+          )}
+          {tab === "ota" && (
+            <span
+              className={`pet-topbar-pill${otaBusy ? " is-busy" : otaStatus.online ? " is-online" : ""}`}
+              role="status"
+              title={otaStatus.label}
+            >
+              <i aria-hidden="true" />
+              <span>{otaStatus.label}</span>
+            </span>
+          )}
+        </div>
+      </LiquidGlass>
       {tab === "monitor" && <PcMonitorPanel />}
-      {tab === "ota" && <C3OtaPanel onBusy={setOtaBusy} />}
+      {tab === "ota" && <C3OtaPanel onBusy={setOtaBusy} onStatusChange={setOtaStatus} />}
       <div className="pet-content" hidden={tab !== "pet"}>
         <div className="pet-heading"><div><span className="pet-eyebrow">A LITTLE COMPANY</span><h1>让像素，变成陪伴。</h1><p>挑一位小伙伴，给它画上表情，再带到你的 OLED 屏幕。</p></div><span className="pet-fullscreen-tag">128 × 64 OLED · 全屏桌宠</span></div>
         <LiquidGlass as="section" className="pet-connectbar" aria-label="ESP32-C3 设备连接">
@@ -365,14 +537,31 @@ export function PetStudio({ onBack }: { onBack: () => void }) {
             <div className="pet-section-title"><div><h2><Paintbrush size={18} />像素创作台</h2><p>64 × 32 单色像素，在设备上放大 2 倍铺满屏幕。</p></div><span className="pet-count">{frameCount} / 24 帧</span></div>
             <div className="pet-editor-meta"><label htmlFor="pet-name">宠物名称<input id="pet-name" value={project.name} maxLength={16} spellCheck={false} aria-invalid={!nameValid} aria-describedby={!nameValid ? "pet-name-error" : undefined} disabled={Boolean(busy)} onChange={(event) => { setProject((previous) => ({ ...previous, name: event.target.value })); setStyle(4); }} placeholder="最多 16 个 ASCII 字符" />{!nameValid && <small id="pet-name-error" className="pet-name-error">名称需为 1–16 个英文字母、数字或 ASCII 符号；原有草稿已保留。</small>}</label><div className="pet-file-actions"><button type="button" className="pet-button" disabled={Boolean(busy)} onClick={() => jsonInput.current?.click()}><FileUp size={14} />导入工程</button><button type="button" className="pet-button" onClick={() => { void exportJson(); }}><Download size={14} />导出 JSON</button></div></div>
             <fieldset className="pet-actions" aria-label="动作选择">{PET_ACTIONS.map((item) => <button type="button" key={item} className={action === item ? "is-active" : ""} aria-pressed={action === item} disabled={Boolean(busy)} onClick={() => changeAction(item)}>{PET_ACTION_LABELS[item]}<small>{project.actions[item].frames.length}</small></button>)}</fieldset>
-            <div className="pet-tools"><div><button type="button" className={`pet-tool${tool === "draw" ? " is-active" : ""}`} aria-pressed={tool === "draw"} onClick={() => setTool("draw")}><Paintbrush size={15} />画笔</button><button type="button" className={`pet-tool${tool === "erase" ? " is-active" : ""}`} aria-pressed={tool === "erase"} onClick={() => setTool("erase")}><Eraser size={15} />橡皮</button><button type="button" className="pet-tool" disabled={!history.length || Boolean(busy)} onClick={() => { const previous = history[history.length - 1]; if (previous) replaceFrame(previous, false); setHistory((items) => items.slice(0, -1)); }} aria-label="撤销绘制"><RotateCcw size={15} /></button></div><label><input type="checkbox" checked={grid} onChange={(event) => setGrid(event.target.checked)} />像素网格</label></div>
+            <div className="pet-tools">
+              <div>
+                <button type="button" className={`pet-tool${tool === "draw" ? " is-active" : ""}`} aria-pressed={tool === "draw"} onClick={() => setTool("draw")}><Paintbrush size={15} />画笔</button>
+                <button type="button" className={`pet-tool${tool === "erase" ? " is-active" : ""}`} aria-pressed={tool === "erase"} onClick={() => setTool("erase")}><Eraser size={15} />橡皮</button>
+                <button type="button" className="pet-tool" disabled={!history.length || Boolean(busy)} onClick={undo} title="撤销（Ctrl + Z）" aria-label="撤销绘制"><RotateCcw size={15} /></button>
+                <button type="button" className="pet-tool" disabled={!redoHistory.length || Boolean(busy)} onClick={redo} title="重做（Ctrl + Y）" aria-label="重做绘制"><Redo2 size={15} /></button>
+                <span className="pet-tools-sep" aria-hidden="true" />
+                <button type="button" className="pet-tool" disabled={Boolean(busy)} onClick={() => replaceFrame(flipFrameHorizontal(currentFrame))} title="水平镜像翻转" aria-label="水平镜像翻转"><FlipHorizontal2 size={15} /></button>
+                <button type="button" className="pet-tool" disabled={Boolean(busy)} onClick={() => replaceFrame(shiftFrame(currentFrame, -1, 0))} title="左移 1 像素" aria-label="左移 1 像素"><ArrowLeft size={14} /></button>
+                <button type="button" className="pet-tool" disabled={Boolean(busy)} onClick={() => replaceFrame(shiftFrame(currentFrame, 1, 0))} title="右移 1 像素" aria-label="右移 1 像素"><ArrowRight size={14} /></button>
+                <button type="button" className="pet-tool" disabled={Boolean(busy)} onClick={() => replaceFrame(shiftFrame(currentFrame, 0, -1))} title="上移 1 像素" aria-label="上移 1 像素"><ArrowUp size={14} /></button>
+                <button type="button" className="pet-tool" disabled={Boolean(busy)} onClick={() => replaceFrame(shiftFrame(currentFrame, 0, 1))} title="下移 1 像素" aria-label="下移 1 像素"><ArrowDown size={14} /></button>
+              </div>
+              <div className="pet-tool-toggles">
+                <label title="在当前帧下方半透明显示上一帧参考"><input type="checkbox" checked={onionSkin} onChange={(event) => setOnionSkin(event.target.checked)} /><Layers size={12} />洋葱皮</label>
+                <label><input type="checkbox" checked={grid} onChange={(event) => setGrid(event.target.checked)} />网格</label>
+              </div>
+            </div>
             <div className={`pet-canvas-wrap${grid ? " has-grid" : ""}${busy ? " is-disabled" : ""}`}>
-              <canvas ref={canvasRef} width={64} height={32} className="pet-pixels pet-drawing-canvas" tabIndex={busy ? -1 : 0} role="img" aria-label="像素画布，拖动绘制；方向键移动光标，空格绘制。" onPointerDown={pointerDown} onPointerMove={(event) => { if (stroke.current?.pointerId === event.pointerId) { const p = point(event); drawTo(p.x, p.y); } }} onPointerUp={() => { stroke.current = null; }} onPointerCancel={() => { stroke.current = null; }} onLostPointerCapture={() => { stroke.current = null; }} onKeyDown={keyboardDraw} />
+              <canvas ref={canvasRef} width={64} height={32} className="pet-pixels pet-drawing-canvas" tabIndex={busy ? -1 : 0} role="img" aria-label="像素画布，左键拖动绘制，右键快速擦除；方向键移动光标，空格绘制。" onContextMenu={(event) => event.preventDefault()} onPointerDown={pointerDown} onPointerMove={(event) => { if (stroke.current?.pointerId === event.pointerId) { const p = point(event); drawTo(p.x, p.y); } }} onPointerUp={() => { stroke.current = null; }} onPointerCancel={() => { stroke.current = null; }} onLostPointerCapture={() => { stroke.current = null; }} onKeyDown={keyboardDraw} />
               {!animation.frames.length && <span className="pet-empty-frame">尚未绘制此动作 · 可直接落笔，空动作使用待机画面</span>}
             </div>
-            <div className="pet-canvas-caption"><span><MousePointer2 size={12} />拖动绘制 · 每格 1 像素</span><div><button type="button" disabled={Boolean(busy)} onClick={() => replaceFrame(petFrameHex(petFrameBytes(currentFrame).map((byte) => byte ^ 255)))}>反相</button><button type="button" disabled={Boolean(busy)} onClick={() => replaceFrame(blankPetFrame())}>清空当前帧</button></div></div>
+            <div className="pet-canvas-caption"><span><MousePointer2 size={12} />左键绘制 · 右键擦除 · Ctrl+Z 撤销</span><div><button type="button" disabled={Boolean(busy)} onClick={() => replaceFrame(petFrameHex(petFrameBytes(currentFrame).map((byte) => byte ^ 255)))}>反相</button><button type="button" disabled={Boolean(busy)} onClick={() => replaceFrame(blankPetFrame())}>清空当前帧</button></div></div>
             <div className="pet-frame-toolbar"><strong>{PET_ACTION_LABELS[action]} · 动画帧</strong><div><button type="button" className="pet-button" disabled={Boolean(busy) || animation.frames.length >= 4 || frameCount >= PET_MAX_FRAMES} onClick={() => addFrame(false)}><Plus size={14} />新帧</button><button type="button" className="pet-button" disabled={Boolean(busy) || !animation.frames.length || animation.frames.length >= 4 || frameCount >= PET_MAX_FRAMES} onClick={() => addFrame(true)}><Copy size={14} />复制</button><button type="button" className="pet-button" aria-label="删除当前帧" disabled={Boolean(busy) || !animation.frames.length || (action === "idle" && animation.frames.length === 1)} onClick={deleteFrame}><Trash2 size={14} /></button></div></div>
-            <div className="pet-filmstrip">{animation.frames.map((frame, index) => <button type="button" key={`${action}-${index}`} disabled={Boolean(busy)} className={index === frameIndex ? "is-active" : ""} aria-label={`选择第 ${index + 1} 帧`} aria-pressed={index === frameIndex} onClick={() => { setFrameIndex(index); setHistory([]); setImageName(""); }}><PetPixels frame={frame} label={`第 ${index + 1} 帧`} /><span>{String(index + 1).padStart(2, "0")}</span></button>)}{!animation.frames.length && <p>为这个动作添加第一帧。每个动作最多 4 帧，全部动作合计最多 24 帧。</p>}</div>
+            <div className="pet-filmstrip">{animation.frames.map((frame, index) => <button type="button" key={`${action}-${index}`} disabled={Boolean(busy)} className={index === frameIndex ? "is-active" : ""} aria-label={`选择第 ${index + 1} 帧`} aria-pressed={index === frameIndex} onClick={() => { setFrameIndex(index); setHistory([]); setRedoHistory([]); setImageName(""); }}><PetPixels frame={frame} label={`第 ${index + 1} 帧`} /><span>{String(index + 1).padStart(2, "0")}</span></button>)}{!animation.frames.length && <p>为这个动作添加第一帧。每个动作最多 4 帧，全部动作合计最多 24 帧。</p>}</div>
             <label className="pet-speed" htmlFor="pet-interval"><span>帧间隔 <strong>{animation.interval} ms</strong></span><input id="pet-interval" type="range" min={80} max={1000} step={10} value={animation.interval} disabled={Boolean(busy)} onChange={(event) => { const interval = Number(event.target.value); setProject((previous) => ({ ...previous, actions: { ...previous.actions, [action]: { ...previous.actions[action], interval } } })); setStyle(4); }} /><small>80 ms 更灵动 <span>1000 ms 更悠闲</span></small></label>
             <details className="pet-image-import"><summary><ImagePlus size={16} />从图片开始创作</summary><p>图片等比缩放到 64 × 32 并居中，亮色转为 OLED 发光像素；支持透明 PNG。</p><button type="button" className="pet-button" disabled={Boolean(busy)} onClick={() => imageInput.current?.click()}><ImagePlus size={15} />{imageName || "选择图片"}</button><label htmlFor="pet-threshold">黑白阈值 <strong>{threshold}</strong><input id="pet-threshold" type="range" min={1} max={254} value={threshold} disabled={Boolean(busy)} onChange={(event) => { const value = Number(event.target.value); setThreshold(value); if (imageRef.current && imageName) replaceFrame(imageToFrame(imageRef.current, value, invertImage), false); }} /></label><label className="pet-checkbox"><input type="checkbox" checked={invertImage} disabled={Boolean(busy)} onChange={(event) => { const value = event.target.checked; setInvertImage(value); if (imageRef.current && imageName) replaceFrame(imageToFrame(imageRef.current, threshold, value), false); }} />反转图片明暗</label></details>
           </LiquidGlass>
@@ -388,5 +577,15 @@ export function PetStudio({ onBack }: { onBack: () => void }) {
     </main>
     <input ref={jsonInput} type="file" accept=".json,application/json" hidden onChange={(event) => { void importJson(event); }} />
     <input ref={imageInput} type="file" accept="image/png,image/jpeg,image/webp,image/bmp" hidden onChange={(event) => { void importImage(event); }} />
+    <ConfirmDialog
+      open={confirmLeave}
+      title="保存工程并断开 USB 后返回产品库？"
+      description="当前仍连接着 ESP32-C3，返回产品库将保存当前像素草稿并释放 USB 串口。"
+      detail="断开 USB 后，已上传或展示中的桌宠会继续在设备屏幕上运行。"
+      confirmLabel="保存并断开"
+      busy={Boolean(busy)}
+      onCancel={() => setConfirmLeave(false)}
+      onConfirm={() => { setConfirmLeave(false); back(); }}
+    />
   </div>;
 }

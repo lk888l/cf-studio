@@ -1,17 +1,25 @@
 import {
+  Activity,
   AlertTriangle,
   ArrowLeft,
   Cable,
   ChevronRight,
   Clock3,
   Cpu,
-  Gauge,
   Gamepad2,
+  Gauge,
+  LoaderCircle,
   Music2,
   Nfc,
+  PawPrint,
+  SlidersHorizontal,
 } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 
+import { ConfirmDialog } from "./components/ConfirmDialog";
+import { ConnectionModal } from "./components/ConnectionModal";
+import { LiquidGlass, LiquidGlassProvider } from "./components/LiquidGlass";
+import { LiveChart } from "./components/LiveChart";
 import { CalibrationPage } from "./components/pages/CalibrationPage";
 import { ControlPage } from "./components/pages/ControlPage";
 import { DiagnosticsPage } from "./components/pages/DiagnosticsPage";
@@ -20,20 +28,21 @@ import { KinematicsPage } from "./components/pages/KinematicsPage";
 import { OverviewPage } from "./components/pages/OverviewPage";
 import { RobotFeaturesPanel } from "./components/pages/RobotFeaturesPanel";
 import { TuningPage } from "./components/pages/TuningPage";
-import { PianoStudio } from "./components/piano/PianoStudio";
-import { MotorStudio } from "./components/motor/MotorStudio";
-import { foc } from "./lib/foc";
-import { KnobStudio } from "./components/knob/KnobStudio";
-import { PetStudio } from "./components/pet/PetStudio";
 import { PcMonitorStatus } from "./components/pet/PcMonitorPanel";
-import { GameBoxStudio } from "./components/gamebox/GameBoxStudio";
-import { NfcStudio } from "./components/nfc/NfcStudio";
-import { StickS3Studio } from "./components/sticks3/StickS3Studio";
-import { LiveChart } from "./components/LiveChart";
-import { ConnectionModal } from "./components/ConnectionModal";
-import { ProductHome } from "./components/ProductHome";
+import { ProductHome, type ProductId } from "./components/ProductHome";
+import { QuickSwitcher } from "./components/QuickSwitcher";
 import { Sidebar } from "./components/Sidebar";
-import { LiquidGlass, LiquidGlassProvider } from "./components/LiquidGlass";
+import { ToastHost, toast } from "./components/ToastHost";
+import { foc } from "./lib/foc";
+
+const PianoStudio = lazy(() => import("./components/piano/PianoStudio").then((m) => ({ default: m.PianoStudio })));
+const MotorStudio = lazy(() => import("./components/motor/MotorStudio").then((m) => ({ default: m.MotorStudio })));
+const KnobStudio = lazy(() => import("./components/knob/KnobStudio").then((m) => ({ default: m.KnobStudio })));
+const PetStudio = lazy(() => import("./components/pet/PetStudio").then((m) => ({ default: m.PetStudio })));
+const GameBoxStudio = lazy(() => import("./components/gamebox/GameBoxStudio").then((m) => ({ default: m.GameBoxStudio })));
+const NfcStudio = lazy(() => import("./components/nfc/NfcStudio").then((m) => ({ default: m.NfcStudio })));
+const StickS3Studio = lazy(() => import("./components/sticks3/StickS3Studio").then((m) => ({ default: m.StickS3Studio })));
+const ProgrammerStudio = lazy(() => import("./components/programmer/ProgrammerStudio").then((m) => ({ default: m.ProgrammerStudio })));
 import {
   buildParameterCommand,
   defaultParameterValues,
@@ -144,7 +153,18 @@ function mergeKnownParameterValues(applied: Partial<ParameterValues>): Parameter
   return next;
 }
 
-type AppView = "products" | "wl1" | "piano" | "gamebox" | "nfc" | "sticks3" | "pet" | "knob" | "motor";
+type AppView = "products" | ProductId;
+const studios: Record<ProductId, { title: string; label: string }> = {
+  programmer: { title: "单片机烧录器 · STM32", label: "单片机烧录器" },
+  wl1: { title: "WL1 Studio · 轮腿控制中心", label: "WL1 Studio" },
+  motor: { title: "驱动台 · STM32G431 FOC", label: "G431 驱动台" },
+  gamebox: { title: "GameBox Studio · 游戏机工作台", label: "GameBox Studio" },
+  nfc: { title: "NFC Studio · PN532 读卡器", label: "NFC Studio" },
+  knob: { title: "Knob Studio · 智能旋钮", label: "Knob Studio" },
+  pet: { title: "Pet Studio · ESP32-C3 桌宠工作台", label: "Pet Studio" },
+  sticks3: { title: "StickS3 Studio · 多功能设备工作台", label: "StickS3 Studio" },
+  piano: { title: "KeyNest Studio · 口袋电子琴", label: "KeyNest Studio" },
+};
 type ProductTransitionState = "idle" | "covering" | "revealing";
 type CatalogSafetyState = "checking" | "ready" | "error";
 
@@ -161,10 +181,32 @@ export default function App() {
   const [personalizationPersisted, setPersonalizationPersisted] = useState(true);
   const [view, setView] = useState<AppView>("products");
   const [productTransition, setProductTransition] = useState<ProductTransitionState>("idle");
-  const [launchTarget, setLaunchTarget] = useState<Exclude<AppView, "products"> | null>(null);
+  const [launchTarget, setLaunchTarget] = useState<ProductId | null>(null);
   const [catalogSafety, setCatalogSafety] = useState<CatalogSafetyState>("checking");
   const [catalogSafetyError, setCatalogSafetyError] = useState<string | null>(null);
   const [catalogSafetyAttempt, setCatalogSafetyAttempt] = useState(0);
+  const [quickSwitcherOpen, setQuickSwitcherOpen] = useState(false);
+  const [systemDark, setSystemDark] = useState(() =>
+    typeof window !== "undefined" && typeof window.matchMedia === "function"
+      ? window.matchMedia("(prefers-color-scheme: dark)").matches
+      : false,
+  );
+  const resolvedTheme: "light" | "dark" = personalization.themeMode === "system"
+    ? (systemDark ? "dark" : "light")
+    : personalization.themeMode;
+
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const media = window.matchMedia("(prefers-color-scheme: dark)");
+    const update = () => setSystemDark(media.matches);
+    update();
+    media.addEventListener("change", update);
+    return () => media.removeEventListener("change", update);
+  }, []);
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = resolvedTheme;
+  }, [resolvedTheme]);
 
   useEffect(() => {
     let cancelled = false;
@@ -179,17 +221,31 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        setQuickSwitcherOpen((open) => !open);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  useEffect(() => {
     // The generation is intentionally read only to make each explicit retry
     // start a fresh initialization attempt.
     void catalogSafetyAttempt;
     let cancelled = false;
     setCatalogSafety("checking");
     setCatalogSafetyError(null);
-    void foc.initialize().then(() => deviceGateway.initialize())
-      .then(() => gameboxGateway.initialize())
-      .then(() => nfcGateway.initialize())
-      .then(() => sticks3Gateway.initialize())
-      .then(() => petGateway.initialize())
+    void Promise.all([
+      foc.initialize(),
+      deviceGateway.initialize(),
+      gameboxGateway.initialize(),
+      nfcGateway.initialize(),
+      sticks3Gateway.initialize(),
+      petGateway.initialize(),
+    ])
       .then(() => {
         if (!cancelled) setCatalogSafety("ready");
       })
@@ -205,22 +261,12 @@ export default function App() {
   }, [catalogSafetyAttempt]);
 
   useEffect(() => {
-    document.title = view === "products"
-      ? "设备控制中心 · 选择产品"
-      : view === "wl1"
-        ? "WL1 Studio · 轮腿控制中心"
-        : view === "motor" ? "驱动台 · STM32G431 FOC" : view === "gamebox"
-          ? "GameBox Studio · 游戏机工作台"
-          : view === "nfc"
-            ? "NFC Studio · PN532 读卡器"
-            : view === "knob" ? "Knob Studio · 智能旋钮" : view === "pet" ? "Pet Studio · ESP32-C3 桌宠工作台"
-              : view === "sticks3" ? "StickS3 Studio · 多功能设备工作台"
-              : "KeyNest Studio · 口袋电子琴";
+    document.title = view === "products" ? "设备控制中心 · 选择产品" : studios[view].title;
   }, [view]);
 
   useEffect(() => {
     if (productTransition === "idle") return;
-    const duration = productTransition === "covering" ? 460 : 560;
+    const duration = productTransition === "covering" ? 180 : 220;
     const timer = window.setTimeout(() => {
       if (productTransition === "covering") {
         if (!launchTarget) {
@@ -237,25 +283,49 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [launchTarget, productTransition]);
 
-  const openProduct = useCallback((target: Exclude<AppView, "products">): void => {
+  const recordRecentProduct = useCallback((target: ProductId): void => {
+    setPersonalization((current) => {
+      const nextRecent = [target, ...current.recentProducts.filter((item) => item !== target)].slice(0, 4);
+      if (nextRecent.length === current.recentProducts.length
+        && nextRecent.every((item, index) => item === current.recentProducts[index])) {
+        return current;
+      }
+      return { ...current, recentProducts: nextRecent };
+    });
+  }, []);
+
+  const openProduct = useCallback((target: ProductId): void => {
     if (catalogSafety !== "ready" || productTransition !== "idle") return;
     if (target === "piano" && !pianoPreviewEnabled) return;
+    recordRecentProduct(target);
     if (personalization.reducedMotion || window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
       setView(target);
       return;
     }
     setLaunchTarget(target);
     setProductTransition("covering");
-  }, [catalogSafety, personalization.reducedMotion, productTransition]);
+  }, [catalogSafety, personalization.reducedMotion, productTransition, recordRecentProduct]);
 
-  const launchLabel = launchTarget === "motor" ? "G431 驱动台" : launchTarget === "knob" ? "Knob Studio" : launchTarget === "piano" ? "KeyNest Studio"
-    : launchTarget === "gamebox" ? "GameBox Studio"
-      : launchTarget === "nfc" ? "NFC Studio" : launchTarget === "pet" ? "Pet Studio" : launchTarget === "sticks3" ? "StickS3 Studio" : "WL1 Studio";
+  const toggleTheme = useCallback((): void => {
+    setPersonalization((current) => ({
+      ...current,
+      themeMode: resolvedTheme === "dark" ? "light" : "dark",
+    }));
+  }, [resolvedTheme]);
+
+  const launchLabel = launchTarget ? studios[launchTarget].label : "";
+  const studioFallback = (
+    <div className="studio-loading" role="status">
+      <LoaderCircle size={26} className="spin" />
+      <span>正在加载工作台…</span>
+    </div>
+  );
 
   return (
     <LiquidGlassProvider strength={personalization.glassStrength} reducedMotion={personalization.reducedMotion}>
       <div
         className="app-stage"
+        data-theme={resolvedTheme}
         data-accent={personalization.accent}
         data-glass={personalization.glassStrength}
         data-reduced-motion={personalization.reducedMotion ? "true" : "false"}
@@ -266,38 +336,55 @@ export default function App() {
             safetyError={catalogSafetyError}
             pianoPreviewEnabled={pianoPreviewEnabled}
             launching={productTransition === "covering" ? launchTarget : null}
+            resolvedTheme={resolvedTheme}
             personalization={personalization}
             personalizationPersisted={personalizationPersisted}
             onPersonalizationChange={updatePersonalization}
             onRetrySafety={() => setCatalogSafetyAttempt((value) => value + 1)}
-            onOpenWl1={() => openProduct("wl1")}
-            onOpenPiano={() => openProduct("piano")}
-            onOpenGameBox={() => openProduct("gamebox")}
-            onOpenNfc={() => openProduct("nfc")}
-            onOpenStickS3={() => openProduct("sticks3")}
-            onOpenPet={() => openProduct("pet")}
-            onOpenKnob={() => openProduct("knob")}
-            onOpenMotor={() => openProduct("motor")}
+            onOpenQuickSwitcher={() => setQuickSwitcherOpen(true)}
+            onOpenProduct={openProduct}
           />
         ) : view === "wl1" ? (
           <Wl1Studio personalization={personalization} onBack={() => setView("products")} />
-        ) : view === "motor" ? (
-          <MotorStudio onBack={() => setView("products")} />
-        ) : view === "knob" ? (
-          <KnobStudio onBack={() => setView("products")} />
-        ) : view === "pet" ? (
-          <PetStudio onBack={() => setView("products")} />
-        ) : view === "gamebox" ? (
-          <GameBoxStudio onBack={() => setView("products")} />
-        ) : view === "nfc" ? (
-          <NfcStudio onBack={() => setView("products")} />
-        ) : view === "sticks3" ? (
-          <StickS3Studio onBack={() => setView("products")} />
         ) : (
-          <PianoStudio onBack={() => setView("products")} />
+          <Suspense fallback={studioFallback}>
+            {view === "programmer" ? (
+              <ProgrammerStudio onBack={() => setView("products")} />
+            ) : view === "motor" ? (
+              <MotorStudio onBack={() => setView("products")} />
+            ) : view === "knob" ? (
+              <KnobStudio onBack={() => setView("products")} reducedMotion={personalization.reducedMotion} />
+            ) : view === "pet" ? (
+              <PetStudio onBack={() => setView("products")} />
+            ) : view === "gamebox" ? (
+              <GameBoxStudio onBack={() => setView("products")} />
+            ) : view === "nfc" ? (
+              <NfcStudio onBack={() => setView("products")} />
+            ) : view === "sticks3" ? (
+              <StickS3Studio onBack={() => setView("products")} />
+            ) : (
+              <PianoStudio onBack={() => setView("products")} />
+            )}
+          </Suspense>
         )}
 
         <PcMonitorStatus />
+        <ToastHost />
+        <QuickSwitcher
+          open={quickSwitcherOpen}
+          currentView={view}
+          pianoPreviewEnabled={pianoPreviewEnabled}
+          safetyReady={catalogSafety === "ready" && view === "products"}
+          resolvedTheme={resolvedTheme}
+          onClose={() => setQuickSwitcherOpen(false)}
+          onGoHome={() => {
+            if (view !== "products") {
+              toast.info("请点击工作台左上角的返回按钮以安全检查并释放设备连接。");
+            }
+          }}
+          onOpenProduct={openProduct}
+          onToggleTheme={toggleTheme}
+        />
 
         {productTransition !== "idle" && (
           <div
@@ -311,8 +398,11 @@ export default function App() {
                 {launchTarget === "piano" ? <Music2 size={29} strokeWidth={2.2} />
                   : launchTarget === "gamebox" ? <Gamepad2 size={29} strokeWidth={2.2} />
                     : launchTarget === "nfc" ? <Nfc size={29} strokeWidth={2.2} />
-                      : launchTarget === "sticks3" ? <Cpu size={29} strokeWidth={2.2} />
-                      : <Gauge size={29} strokeWidth={2.2} />}
+                      : launchTarget === "pet" ? <PawPrint size={29} strokeWidth={2.2} />
+                        : launchTarget === "knob" ? <SlidersHorizontal size={29} strokeWidth={2.2} />
+                          : launchTarget === "motor" ? <Activity size={29} strokeWidth={2.2} />
+                            : launchTarget === "sticks3" || launchTarget === "programmer" ? <Cpu size={29} strokeWidth={2.2} />
+                              : <Gauge size={29} strokeWidth={2.2} />}
                 <i />
               </span>
               <span><small>正在打开</small><strong>{launchLabel}</strong></span>
@@ -350,6 +440,7 @@ function Wl1Studio({ onBack, personalization }: Wl1StudioProps) {
   const [lastMotionCommand, setLastMotionCommand] = useState("");
   const [motionHeight, setMotionHeight] = useState<{ value: number; requested: boolean } | null>(null);
   const [freshnessNow, setFreshnessNow] = useState(Date.now());
+  const [confirmLeave, setConfirmLeave] = useState(false);
   const parameterOperation = useRef(0);
 
   const connected = connection.mode !== "disconnected";
@@ -676,25 +767,53 @@ function Wl1Studio({ onBack, personalization }: Wl1StudioProps) {
     if (firmwareBusy || parameterSave.saving) return;
     if (next !== page) parameterOperation.current += 1;
     if (next === "firmware") setFirmwareVisited(true);
-    setPage(next === "control" ? "tuning" : next);
+    setPage(next);
   }, [page, firmwareBusy, parameterSave.saving]);
 
   const returnToProductHome = useCallback((): void => {
     if (connectionBusy || firmwareBusy) {
-      setConnectionError("当前设备操作尚未完成，请等待操作结束后再返回产品首页。");
-      return;
-    }
-    if (connected) {
-      setConnectionError("切换产品前请先断开当前设备，避免设备会话在后台继续运行。");
+      const msg = "当前设备操作尚未完成，请等待操作结束后再返回产品首页。";
+      setConnectionError(msg);
+      toast.warning(msg);
       return;
     }
     if (!startupReady) {
-      setConnectionError("启动安全检查完成前不能离开当前工作台，请先完成安全清理。");
+      const msg = "启动安全检查完成前不能离开当前工作台，请先完成安全清理。";
+      setConnectionError(msg);
+      toast.warning(msg);
+      return;
+    }
+    if (connected) {
+      setConfirmLeave(true);
       return;
     }
     parameterOperation.current += 1;
     onBack();
   }, [connected, connectionBusy, firmwareBusy, onBack, startupReady]);
+
+  const confirmDisconnectAndLeave = useCallback(async (): Promise<void> => {
+    setConfirmLeave(false);
+    setConnectionBusy(true);
+    parameterOperation.current += 1;
+    setConnectionError(null);
+    try {
+      await deviceGateway.disconnect();
+      setConnection(deviceGateway.connection);
+      setTelemetryEnabled(false);
+      setSamples([]);
+      setLastMotionCommand("");
+      setAppliedParameters({});
+      setRequestedParameterIds([]);
+      setMotionHeight(null);
+      onBack();
+    } catch (reason) {
+      const msg = reason instanceof Error ? reason.message : String(reason);
+      setConnectionError(msg);
+      toast.error(`断开设备失败：${msg}`);
+    } finally {
+      setConnectionBusy(false);
+    }
+  }, [onBack]);
 
   const currentMeta = pageMeta[page];
   return (
@@ -778,6 +897,16 @@ function Wl1Studio({ onBack, personalization }: Wl1StudioProps) {
         </main>
       </div>
 
+      <ConfirmDialog
+        open={confirmLeave}
+        title="断开 WL1 连接并返回产品库？"
+        description={`当前仍连接着「${connection.label}」，返回产品库将先安全断开设备会话。`}
+        detail={remote ? "断开遥控器串口不会使小车停车，运动继续由实体遥控器控制。" : "如小车正在运动，请先确保已停止或物理断电。"}
+        confirmLabel="断开并返回"
+        busy={connectionBusy}
+        onCancel={() => setConfirmLeave(false)}
+        onConfirm={() => { void confirmDisconnectAndLeave(); }}
+      />
     </div>
   );
 }

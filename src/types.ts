@@ -118,14 +118,29 @@ export type DeviceEvent =
   | { type: "console"; entry: ConsoleEntry }
   | { type: "disconnected"; reason?: string };
 
+export type ProductId =
+  | "wl1"
+  | "piano"
+  | "gamebox"
+  | "nfc"
+  | "sticks3"
+  | "pet"
+  | "knob"
+  | "motor"
+  | "programmer";
+
+export type ThemeMode = "light" | "dark" | "system";
+
 export interface PersonalizationSettings {
   accent: "azure" | "violet" | "coral" | "mint";
+  themeMode: ThemeMode;
   glassStrength: "soft" | "balanced" | "clear";
   reducedMotion: boolean;
   compactTelemetry: boolean;
   robotName: string;
   ledColor: string;
   bootPose: "balanced" | "low" | "last";
+  recentProducts: ProductId[];
 }
 
 export interface CalibrationDraft {

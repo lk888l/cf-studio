@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { firmwareApi, firmwareFormat, firmwareImageRangeError, FIRMWARE_TARGETS, FLASH_START, flashRows, hexAddress, parseFlashAddress, resolveFirmwareTarget, sameFlashTarget, networkProbeOption, mergeStickS3Probes, type ChipInfo, type ImageSummary } from "./firmware";
+import { firmwareApi, firmwareFormat, firmwareImageRangeError, firmwareProbeConfig, FIRMWARE_TARGETS, FLASH_START, flashRows, hexAddress, parseFlashAddress, resolveFirmwareTarget, sameFlashTarget, networkProbeOption, mergeStickS3Probes, type ChipInfo, type ImageSummary } from "./firmware";
 import type { NetworkProbe } from "./sticks3-network";
 
 const { invoke } = vi.hoisted(() => ({ invoke: vi.fn() }));
@@ -140,9 +140,78 @@ describe("通用 SWD 按实测容量操作", () => {
   });
 });
 
+describe("独立单片机烧录器", () => {
+  const probe = { id: "0483:3748:fixture", name: "STLink V2", serialNumber: "fixture", accessible: true };
+  const detected: ChipInfo = {
+    name: "STM32F1", target: "STM32F103C8Tx", deviceId: 0x410, revisionId: 0x2000,
+    flashStart: FLASH_START, flashSize: 64 * 1024, uid: "00112233445566778899AABB",
+    speedKhz: 1000, probeId: probe.id, protocol: "swd",
+  };
+  const settings = { product: "programmer" as const, probe, protocol: "swd" as const, speedKhz: 1000, connectUnderReset: true };
+
+  it("实测容量覆盖主 Flash，专用产品的分区规则保持不变", () => {
+    expect(resolveFirmwareTarget("programmer", null)).toMatchObject({ chip: "auto", programSize: null, flashSize: null });
+    for (const [name, size] of [["STM32F1", 64], ["STM32F411", 512], ["STM32G431", 128]] as const) {
+      const flashSize = size * 1024;
+      const target = resolveFirmwareTarget("programmer", { ...detected, name, flashSize });
+      expect(target).toMatchObject({ chip: "auto", label: name, backupPrefix: name, programSize: flashSize, flashSize, canErase: true });
+      expect(firmwareImageRangeError(imageSummary({ address: FLASH_START, length: flashSize }), target)).toBeNull();
+      expect(firmwareImageRangeError(imageSummary({ address: FLASH_START + flashSize, length: 1 }), target)).toContain(`实测 ${size} KiB`);
+    }
+    const backup = imageSummary({ address: FLASH_START, length: 65536 });
+    expect(firmwareImageRangeError(backup, resolveFirmwareTarget("gamebox", detected))).toContain("62 KiB");
+  });
+
+  it("从后端加载器件列表，保留系列名称并生成合法的备份文件名", async () => {
+    vi.stubGlobal("window", { __TAURI_INTERNALS__: {} });
+    const family = { name: "STM32F101/102/103", deviceId: 0x410, capacitiesKib: [64, 128] };
+    invoke.mockResolvedValueOnce([family]);
+    await expect(firmwareApi.targetFamilies()).resolves.toEqual([family]);
+    expect(invoke).toHaveBeenCalledWith("firmware_target_families", undefined, undefined);
+    expect(resolveFirmwareTarget("programmer", { ...detected, name: family.name })).toMatchObject({
+      label: family.name, backupPrefix: "STM32F101-102-103",
+    });
+  });
+
+  it("只枚举 ST-Link，识别后把同一目标身份交给烧录和擦除命令", async () => {
+    vi.stubGlobal("window", { __TAURI_INTERNALS__: {} });
+    invoke.mockResolvedValue(undefined);
+    await firmwareApi.listProbes("programmer");
+    const initial = firmwareProbeConfig({ ...settings, detected: null });
+    expect(initial).toEqual({ chip: "auto", probeId: probe.id, stlinkOnly: true, protocol: "swd", speedKhz: 1000, connectUnderReset: true });
+    await firmwareApi.identify(initial);
+    const config = firmwareProbeConfig({ ...settings, detected });
+    expect(config).toEqual({ ...initial, expectedTarget: { uid: detected.uid, flashSize: 65536, deviceId: 0x410 } });
+    const image = { format: "bin" as const, chip: config.chip, baseAddress: FLASH_START + 4096, data: [0, 127, 255] };
+    await firmwareApi.flash(config, image, "file-digest");
+    await firmwareApi.erase(config, "ERASE");
+    await firmwareApi.listProbes("sticks3");
+    expect(invoke.mock.calls).toEqual([
+      ["firmware_list_probes", { stlinkOnly: true }, undefined],
+      ["firmware_identify", { config: initial }, undefined],
+      ["firmware_flash", { config, image, confirmedSha256: "file-digest" }, undefined],
+      ["firmware_erase", { config, confirmation: "ERASE" }, undefined],
+      ["firmware_list_probes", { stlinkOnly: null }, undefined],
+    ]);
+  });
+
+  it("切换探针或协议时丢弃旧确认，专用工作台继续使用各自的参数", () => {
+    expect(firmwareProbeConfig({ ...settings, detected: { ...detected, probeId: "other" } }).expectedTarget).toBeUndefined();
+    expect(firmwareProbeConfig({ ...settings, detected: { ...detected, protocol: "jtag" } }).expectedTarget).toBeUndefined();
+    expect(firmwareProbeConfig({ ...settings, detected, product: "gamebox" })).toEqual({
+      chip: "stm32f103c8t6", probeId: probe.id, speedKhz: 1000, connectUnderReset: true,
+    });
+    const network = { host: "192.168.0.4", port: 4441, serial: "ABCD" };
+    expect(firmwareProbeConfig({ ...settings, product: "sticks3", protocol: "jtag", probe: { ...probe, network }, detected: null }))
+      .toEqual({ chip: "auto", probeId: probe.id, protocol: "jtag", network, speedKhz: 1000, connectUnderReset: true });
+  });
+});
+
 describe("浏览器没有真实烧录能力", () => {
   it("refuses all hardware operations instead of displaying simulated success", async () => {
     vi.stubGlobal("window", {});
+    await expect(firmwareApi.listProbes("programmer")).rejects.toThrow("桌面应用");
+    await expect(firmwareApi.targetFamilies()).rejects.toThrow("桌面应用");
     const config = { probeId: "0483:3748:test", chip: "stm32f411ceu" as const, speedKhz: 1000, connectUnderReset: false };
     await expect(firmwareApi.read(config)).rejects.toThrow("桌面应用");
     await expect(firmwareApi.erase(config, "ERASE")).rejects.toThrow("桌面应用");

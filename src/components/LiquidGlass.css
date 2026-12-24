@@ -73,3 +73,22 @@
 .glass-material-preview__surface { position: relative; z-index: 1; display: grid; gap: 7px; width: 76%; padding: 21px 24px; border-radius: 23px; }
 .glass-material-preview__surface strong { font-size: 16px; letter-spacing: -.02em; }
 .glass-material-preview__surface span { color: #4e607e; font-size: 11px; }
+
+[data-theme="dark"] .liquid-glass[data-liquid-glass="refractive"] {
+  --liquid-tint: rgba(20, 30, 48, .56);
+  border-color: rgba(148, 175, 224, .22);
+  background:
+    radial-gradient(ellipse at var(--liquid-light-x) var(--liquid-light-y), rgba(148, 180, 255, .14), transparent 68%),
+    linear-gradient(145deg, rgba(255, 255, 255, .07), transparent 44%, rgba(92, 132, 220, .06)),
+    var(--liquid-tint);
+  box-shadow:
+    inset 0 1px 1px rgba(255, 255, 255, .14),
+    inset 0 -1px 1px rgba(4, 10, 22, .45),
+    0 12px 34px rgba(2, 6, 16, .42);
+}
+[data-theme="dark"] .liquid-glass[data-liquid-glass="refractive"][data-liquid-strength="soft"] { --liquid-tint: rgba(20, 30, 48, .76); }
+[data-theme="dark"] .liquid-glass[data-liquid-glass="refractive"][data-liquid-strength="clear"] { --liquid-tint: rgba(20, 30, 48, .38); }
+[data-theme="dark"] .liquid-glass[data-liquid-glass="refractive"][data-liquid-variant="panel"] { --liquid-tint: rgba(22, 33, 52, .68); }
+[data-theme="dark"] .liquid-glass[data-liquid-glass="opaque"] { background: #141e30; border-color: rgba(148, 175, 224, .2); }
+[data-theme="dark"] .glass-material-preview { background: repeating-linear-gradient(0deg, transparent 0 23px, #8ca8dc14 24px 25px), repeating-linear-gradient(90deg, transparent 0 23px, #8ca8dc14 24px 25px), #0e1625; }
+[data-theme="dark"] .glass-material-preview__surface span { color: #9fb0cb; }

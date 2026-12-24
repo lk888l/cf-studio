@@ -45,11 +45,22 @@ export function MotorStudio({ onBack }: { onBack: () => void }) {
     else dialog.current?.close();
   }, [decision]);
   const leave = () => {
-    if (!view) onBack();
-    else
-      void motor.release().then((ok) => {
-        if (ok) onBack();
-      });
+    if (!view) {
+      onBack();
+      return;
+    }
+    const activeDrive = view.phase !== "idle";
+    ask(
+      "断开并释放通道后返回产品库？",
+      activeDrive
+        ? "当前电机仍处于功率输出或运行状态，返回产品库将先安全停机并释放 gs_usb 通道。"
+        : "当前已连接 G431 电机通道，返回产品库将断开连接并释放 gs_usb 适配器。",
+      () => {
+        void motor.release().then((ok) => {
+          if (ok) onBack();
+        });
+      },
+    );
   };
   const blocked = busy || !!motor.pollError;
   const stopOutput = () => {

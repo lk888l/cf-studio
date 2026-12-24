@@ -3,6 +3,7 @@ import {
   type KnobCalibrationOptions,
   type KnobCalibrationQuality_Serialize,
   type KnobCalibrationReport_Serialize,
+  type KnobCoggingConfig,
   type KnobConfig_Serialize,
   type KnobDiagnostic_Serialize,
   type KnobFaultSample_Serialize,
@@ -21,7 +22,7 @@ export type KnobConfig = KnobConfig_Serialize;
 export type KnobReferenceModeConfig = KnobReferenceModeConfig_Serialize;
 export type KnobReferenceModes = Record<string, KnobReferenceModeConfig>;
 export type KnobOp = "status" | "configure" | "calibrate" | KnobSimpleOp;
-export type { KnobFrictionlessConfig, KnobCalibrationOptions, KnobSimpleOp, KnobWheelConfig };
+export type { KnobCoggingConfig, KnobFrictionlessConfig, KnobCalibrationOptions, KnobSimpleOp, KnobWheelConfig };
 export type KnobFrictionlessTelemetry = KnobFrictionlessTelemetry_Serialize;
 export type KnobCalibrationQuality = KnobCalibrationQuality_Serialize & Record<string, unknown>;
 export type KnobCalibrationReport = KnobCalibrationReport_Serialize & Record<string, unknown>;
@@ -54,8 +55,24 @@ export const defaultKnobConfig: KnobConfig = {
   damping: 0.003, snap: 0.55, min_position: 0, max_position: 11, mode: 1,
 };
 
-type EditableKnobKey = Exclude<keyof KnobConfig, "voltage_limit" | "frictionless" | "reference_modes">;
-const editableKnobKeys = Object.keys(defaultKnobConfig) as EditableKnobKey[];
+export type KnobField = Exclude<keyof KnobConfig, "voltage_limit" | "cogging" | "frictionless" | "reference_modes">;
+const editableKnobKeys = Object.keys(defaultKnobConfig) as KnobField[];
+
+export const coggingModeCount = 17;
+
+export function validateKnobCogging(c: KnobCoggingConfig): string | null {
+  if (!c || typeof c.enabled !== "boolean" || typeof c.static_enabled !== "boolean") return "齿槽补偿开关无效";
+  if (!Number.isInteger(c.mode_mask) || c.mode_mask < 0 || c.mode_mask >= 2 ** coggingModeCount) return "齿槽补偿只能选择模式 0–16";
+  if (!Number.isFinite(c.gain) || c.gain < 0 || c.gain > 1) return "齿槽补偿增益范围为 0–1 倍";
+  if (!Number.isFinite(c.current_limit) || c.current_limit < 0 || c.current_limit > Math.fround(0.1)) return "齿槽补偿电流上限范围为 0–100 mA";
+  return null;
+}
+
+export function coggingConfirmed(expected: KnobCoggingConfig, actual: KnobCoggingConfig | undefined) {
+  return actual !== undefined && expected.enabled === actual.enabled && expected.static_enabled === actual.static_enabled &&
+    expected.mode_mask === actual.mode_mask && Math.fround(expected.gain) === Math.fround(actual.gain) &&
+    Math.fround(expected.current_limit) === Math.fround(actual.current_limit);
+}
 
 export function knobEditableConfig(config: KnobConfig): KnobConfig {
   const copy = structuredClone(config);
@@ -161,6 +178,21 @@ export function knobDetentPeak(config: KnobConfig, profile = "smart_knob"): Knob
   return { requested, target: Math.min(config.current_limit, requested), limited: requested >= config.current_limit };
 }
 
+// Decode the CRC-checked frame saved at shutdown. Live magnet readings
+// may already be normal after the bridge has stopped.
+export function knobTrackingHint(sample: KnobTelemetry): string | null {
+  if (sample.fault !== "encoder_loss_of_track" && sample.fault !== "encoder_magnet_strength") return null;
+  const bits = sample.fault_magnet;
+  if (sample.encoder !== "MT6701" || bits === undefined || !Number.isInteger(bits) || bits < 0 || bits > 15) return null;
+  const field = bits & 3;
+  const code = `故障帧 0x${bits.toString(16).toUpperCase()}`;
+  if (field === 1) return `${code} · 磁场过强。停机后检查磁铁是否过近、偏心或松动。`;
+  if (field === 2) return `${code} · 磁场过弱。停机后检查磁铁间隙、对中和固定情况。`;
+  if (field === 3) return `${code} · 磁场状态码为保留值。请检查传感器供电、接线和磁铁安装。`;
+  if (!(bits & 8) || sample.fault !== "encoder_loss_of_track") return null;
+  return `${code} · 故障帧未报告磁场过强或过弱。若跨挡时振动，请先降低挡位强度。静止时也失跟，请检查磁铁对中、固定和编码器供电。`;
+}
+
 export function knobMagnetStatus(sample: KnobTelemetry | null): string {
   if (!sample) return "—";
   if (["encoder_crc", "encoder_transport", "encoder_stale", "hardware_init_failed", "encoder_i2c", "encoder_magnet_or_i2c"].includes(sample.fault)) {
@@ -213,6 +245,10 @@ export function validateKnobConfig(
   if (c.endstop < 0 || c.endstop > 20 || c.damping < 0 || c.damping > 0.5) return "手感参数超出范围";
   if (!Number.isInteger(c.min_position) || !Number.isInteger(c.max_position) || c.min_position < -10000 || c.max_position > 10000 || c.min_position > c.max_position) return "行程端点须为有序整数，范围 ±10000";
   if (!Number.isInteger(modeCount) || modeCount < 1 || modeCount > 256 || !Number.isInteger(c.mode) || c.mode < 0 || c.mode >= modeCount) return "无效的旋钮模式";
+  if (c.cogging !== undefined) {
+    const error = validateKnobCogging(c.cogging);
+    if (error) return error;
+  }
   if (c.frictionless !== undefined) {
     if (!c.frictionless || typeof c.frictionless !== "object" || Array.isArray(c.frictionless)) return "无效的无摩擦参数";
     for (const key of Object.keys(frictionlessBounds) as (keyof KnobFrictionlessConfig)[]) {
@@ -328,13 +364,30 @@ export class KnobGateway {
 export const knobGateway = new KnobGateway();
 
 export const knobMessages: Record<string, string> = {
+  cogging_calibrate_first: "请先完成齿槽空载标定",
+  verified_calibration_required: "请先完成电角度校准并通过质量验证",
+  cogging_busy: "齿槽标定中，请等待结束或停止力反馈",
+  cogging_mode_mask: "齿槽补偿只能选择模式 0–16",
+  cogging_gain_range: "齿槽补偿增益范围为 0–1 倍",
+  cogging_current_limit: "齿槽补偿电流上限范围为 0–100 mA",
+  cogging_cancelled: "已取消齿槽标定",
+  cogging_feedback: "齿槽标定期间反馈中断", cogging_timeout: "齿槽标定超时",
+  cogging_speed: "标定转速过高", cogging_tracking: "转子未跟上标定轨迹",
+  cogging_settle: "转子未能停稳", cogging_clipped: "标定时连续限流",
+  cogging_coverage: "机械角采样覆盖不足", cogging_current_tracking: "Iq 跟踪误差过大",
+  cogging_repeatability: "同向扫描重复性不足", cogging_speed_correlation: "两档转速的扫描结果不一致",
+  cogging_peak: "补偿峰值超限", cogging_signal: "齿槽信号过小", cogging_verification: "双向速度验证未通过",
   idle_or_active_required: "当前正在校准或处于故障状态，暂时不能修改参数",
   none: "正常", hardware_init_failed: "硬件初始化失败，查看底层诊断后清除故障", encoder_magnet_or_i2c: "编码器通讯异常或磁铁强度不合适",
   encoder_i2c: "编码器 I²C 通讯失败，请查看错误码", encoder_missing_magnet: "编码器未检测到磁铁", encoder_magnet_strength: "编码器磁场强度超出允许范围",
-  encoder_transport: "编码器接口通讯失败，请检查接线和错误码", encoder_crc: "编码器 SSI 数据 CRC 校验失败", encoder_loss_of_track: "编码器失去角度跟踪，请检查磁铁位置",
+  encoder_transport: "编码器接口通讯失败，请检查接线和错误码", encoder_crc: "编码器 SSI 数据 CRC 校验失败", encoder_loss_of_track: "编码器失去角度跟踪",
   encoder_not_ready: "编码器数据尚未就绪，请稍后重试", encoder_stale: "编码器角度数据过期，电机已停机",
   overcurrent: "异常过流超过保护阈值", overcurrent_isr: "采样中断检测到异常过流", control_watchdog: "控制任务超时",
   host_timeout: "上位机心跳超时，电机已停机", adc_window_or_control_deadline: "采样窗口或控制周期超时", adc_window_invalid: "电流采样窗口无效，禁止使能",
+  offset_mean_drift: "电流零点漂移超限，请静置旋钮并检查电流采样电路",
+  offset_mean_uncertain: "电流零点均值不稳定，请检查采样噪声",
+  offset_current_noise: "电流零点采样噪声过大",
+  offset_mean_out_of_range: "电流零点电压超出范围，请检查驱动器和采样连线",
   invalid_current_offsets_check_mode_gain: "电流零点无效，请检查驱动器 MODE 和 SOA/B/C 连线", keep_rotor_still_for_offsets: "零点采样时旋钮发生转动，请静置重试",
   calibration_current_tracking: "校准电流未跟随目标，请检查采样相序、增益和电流 PI", calibration_motion_mismatch_7pp: "校准运动与 7 极对数不符，请检查相序和磁铁", alignment_unstable: "对齐未稳定", calibrate_first: "请先完成电机校准",
   calibration_alignment_unstable: "校准对齐时转子未停稳",

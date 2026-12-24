@@ -4,7 +4,7 @@ use std::f64::consts::PI;
 use serde_json::{json, Map, Value};
 
 use crate::types::{
-    KnobCalibrationOptions, KnobConfig, KnobDetentPeak, KnobFrictionlessConfig,
+    KnobCalibrationOptions, KnobCoggingConfig, KnobConfig, KnobDetentPeak, KnobFrictionlessConfig,
     KnobReferenceModeConfig, KnobReferenceModes, KnobRunState, KnobTelemetry, KnobUsbWheel,
     ParsedKnobTelemetry, MAX_KNOB_CURRENT, MAX_KNOB_STRENGTH, MAX_REQUEST_BYTES,
 };
@@ -243,6 +243,12 @@ pub fn knob_magnet_status(sample: Option<&KnobTelemetry>) -> String {
 
 pub fn knob_error_message(code: &str) -> &str {
     match code {
+        "cogging_calibrate_first" => "请先完成齿槽空载标定",
+        "verified_calibration_required" => "请先完成电角度校准并通过质量验证",
+        "cogging_busy" => "齿槽标定中，请等待结束或停止力反馈",
+        "cogging_mode_mask" => "齿槽补偿只能选择模式 0–16",
+        "cogging_gain_range" => "齿槽补偿增益范围为 0–1 倍",
+        "cogging_current_limit" => "齿槽补偿电流上限范围为 0–100 mA",
         "idle_or_active_required" => "当前正在校准或处于故障状态，暂时不能修改参数",
         "none" => "正常",
         "hardware_init_failed" => "硬件初始化失败，查看底层诊断后清除故障",
@@ -252,7 +258,7 @@ pub fn knob_error_message(code: &str) -> &str {
         "encoder_magnet_strength" => "编码器磁场强度超出允许范围",
         "encoder_transport" => "编码器接口通讯失败，请检查接线和错误码",
         "encoder_crc" => "编码器 SSI 数据 CRC 校验失败",
-        "encoder_loss_of_track" => "编码器失去角度跟踪，请检查磁铁位置",
+        "encoder_loss_of_track" => "编码器失去角度跟踪",
         "encoder_not_ready" => "编码器数据尚未就绪，请稍后重试",
         "encoder_stale" => "编码器角度数据过期，电机已停机",
         "overcurrent" => "异常过流超过保护阈值",
@@ -264,6 +270,10 @@ pub fn knob_error_message(code: &str) -> &str {
         "invalid_current_offsets_check_mode_gain" => {
             "电流零点无效，请检查驱动器 MODE 和 SOA/B/C 连线"
         }
+        "offset_mean_drift" => "电流零点漂移超限，请静置旋钮并检查电流采样电路",
+        "offset_mean_uncertain" => "电流零点均值不稳定，请检查采样噪声",
+        "offset_current_noise" => "电流零点采样噪声过大",
+        "offset_mean_out_of_range" => "电流零点电压超出范围，请检查驱动器和采样连线",
         "keep_rotor_still_for_offsets" => "零点采样时旋钮发生转动，请静置重试",
         "calibration_current_tracking" => "校准电流未跟随目标，请检查采样相序、增益和电流 PI",
         "calibration_motion_mismatch_7pp" => "校准运动与 7 极对数不符，请检查相序和磁铁",
@@ -456,6 +466,20 @@ pub fn knob_reference_changed(draft: &KnobConfig, base: &KnobConfig) -> bool {
     })
 }
 
+fn validate_cogging(c: &KnobCoggingConfig) -> Result<(), String> {
+    if c.mode_mask >= 1 << 17 {
+        return Err(knob_error_message("cogging_mode_mask").into());
+    }
+    if !(0.0..=1.0).contains(&c.gain) {
+        return Err(knob_error_message("cogging_gain_range").into());
+    }
+    // A device at the 100 mA ceiling reports float32(0.1).
+    if !(0.0..=fround(0.1)).contains(&c.current_limit) {
+        return Err(knob_error_message("cogging_current_limit").into());
+    }
+    Ok(())
+}
+
 pub fn validate_knob_config(
     c: &KnobConfig,
     current_limit_max: f64,
@@ -524,6 +548,13 @@ pub fn validate_knob_config(
     }
     if !(1..=256).contains(&mode_count) || c.mode < 0 || (c.mode as usize) >= mode_count {
         return Some("无效的旋钮模式".into());
+    }
+    if let Some(error) = c
+        .cogging
+        .as_ref()
+        .and_then(|cfg| validate_cogging(cfg).err())
+    {
+        return Some(error);
     }
     if let Some(f) = &c.frictionless {
         for (key, value, bound) in [
@@ -1250,6 +1281,37 @@ fn validate_optional_knob_telemetry(r: &Map<String, Value>) -> Result<(), String
                 false,
             )?;
         }
+        for (key, max) in [
+            ("spring_limit", MAX_KNOB_CURRENT),
+            ("reversal_speed", f64::INFINITY),
+        ] {
+            if let Some(value) = limits.get(key) {
+                telemetry_number(
+                    Some(value),
+                    &format!("detent_limits.{key}"),
+                    0.0,
+                    max,
+                    false,
+                )?;
+            }
+        }
+    }
+    if let Some(value) = r.get("current_observer") {
+        let obs = telemetry_object(Some(value), "current_observer")?;
+        if obs.get("used").and_then(Value::as_bool) == Some(true)
+            && obs.get("valid").and_then(Value::as_bool) != Some(true)
+        {
+            return Err("无效遥测：current_observer.used".into());
+        }
+        if let Some(offset) = obs.get("common_a") {
+            telemetry_number(
+                Some(offset),
+                "current_observer.common_a",
+                -MAX_KNOB_CURRENT,
+                MAX_KNOB_CURRENT,
+                false,
+            )?;
+        }
     }
     if let Some(from) = r.get("fault_from") {
         if r.get("state").and_then(Value::as_str) != Some("fault")
@@ -1263,6 +1325,15 @@ fn validate_optional_knob_telemetry(r: &Map<String, Value>) -> Result<(), String
     }
     if let Some(v) = r.get("fault_motion") {
         let motion = telemetry_object(Some(v), "fault_motion")?;
+        for (key, min, max) in [
+            ("recent_speed", 0.0, f64::INFINITY),
+            ("reversal_speed", 0.0, f64::INFINITY),
+            ("target", -MAX_KNOB_CURRENT, MAX_KNOB_CURRENT),
+        ] {
+            if let Some(value) = motion.get(key) {
+                telemetry_number(Some(value), &format!("fault_motion.{key}"), min, max, false)?;
+            }
+        }
         for key in ["angle", "velocity", "velocity_fast"] {
             telemetry_number(
                 motion.get(key),
@@ -1523,6 +1594,11 @@ pub fn parse_knob_telemetry(value: Value) -> Result<ParsedKnobTelemetry, String>
         255.0
     };
     telemetry_number(r.get("magnet"), "magnet", 0.0, magnet_max, true)?;
+    for key in ["offset_noise_a", "offset_drift_a"] {
+        if let Some(values) = r.get(key) {
+            telemetry_array(Some(values), key, 3, 0.0, f64::INFINITY, false)?;
+        }
+    }
     for key in ["currents", "sense_volts", "offsets", "duty"] {
         telemetry_array(r.get(key), key, 3, f64::NEG_INFINITY, f64::INFINITY, false)?;
     }
@@ -1632,6 +1708,31 @@ pub fn parse_knob_telemetry(value: Value) -> Result<ParsedKnobTelemetry, String>
     let mut telemetry: KnobTelemetry =
         serde_json::from_value(value).map_err(|e| format!("无效遥测：{e}"))?;
 
+    if let Some(config) = &telemetry.config.cogging {
+        validate_cogging(config)?;
+    }
+    if let Some(table) = &telemetry.cogging {
+        if table.points == 0
+            || table.current.abs() > fround(0.1)
+            || !(0.0..=fround(0.1)).contains(&table.peak)
+            || table
+                .speed_rms_on
+                .iter()
+                .chain(&table.speed_rms_off)
+                .any(|v| *v < 0.0)
+        {
+            return Err("无效遥测：cogging".into());
+        }
+    }
+    if let Some(report) = &telemetry.cogging_report {
+        if !(0.0..=1.0).contains(&report.progress)
+            || report.pass > report.passes
+            || report.elapsed_s < 0.0
+        {
+            return Err("无效遥测：cogging_report".into());
+        }
+    }
+
     // Normalize firmware float32 display/validation artifacts while preserving
     // wire_config verbatim for untouched fields on subsequent configure writes.
     telemetry.config.sense_gain = gain;
@@ -1711,6 +1812,7 @@ pub fn knob_configure_payload(
         .ok_or_else(|| "缺少设备原始参数".to_string())?;
     let mut payload = original.clone();
     payload.remove("voltage_limit");
+    payload.remove("cogging");
     payload.remove("frictionless");
     payload.remove("reference_modes");
 
@@ -1734,6 +1836,46 @@ pub fn knob_configure_payload(
     update_scalar!(min_position);
     update_scalar!(max_position);
     update_scalar!(mode);
+
+    // Only send the optional five-field group on an actual edit. Keep
+    // unknown fields from the device, never from an untrusted draft.
+    if let Some(next) = &candidate.cogging {
+        if sample.config.cogging.as_ref() != Some(next) {
+            let (Some(previous), Some(table), Some(raw)) = (
+                sample.config.cogging.as_ref(),
+                sample.cogging.as_ref(),
+                original.get("cogging").and_then(Value::as_object),
+            ) else {
+                return Err("当前固件未提供齿槽补偿参数，请升级固件后重连".into());
+            };
+            if !matches!(sample.state, KnobRunState::Idle | KnobRunState::Active)
+                || sample
+                    .cogging_report
+                    .as_ref()
+                    .is_some_and(|report| report.busy)
+            {
+                return Err("请等待标定结束或处理故障后再调整齿槽补偿".into());
+            }
+            if next.enabled && !table.valid {
+                return Err(knob_error_message("cogging_calibrate_first").into());
+            }
+            let mut group = raw.clone();
+            let before = json!(previous);
+            let after = json!(next);
+            for key in [
+                "enabled",
+                "static_enabled",
+                "mode_mask",
+                "gain",
+                "current_limit",
+            ] {
+                if before[key] != after[key] {
+                    group.insert(key.into(), after[key].clone());
+                }
+            }
+            payload.insert("cogging".into(), Value::Object(group));
+        }
+    }
 
     if let Some(cand_f) = &candidate.frictionless {
         if frictionless_changed(cand_f, sample.config.frictionless.as_ref()) {

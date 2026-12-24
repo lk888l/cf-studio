@@ -1,18 +1,24 @@
 import { parameterDefinitions } from "../data/parameters";
-import type { ParameterProfile, ParameterValues, PersonalizationSettings } from "../types";
+import type { ParameterProfile, ParameterValues, PersonalizationSettings, ProductId } from "../types";
 import { getStoredItem, registerStorageValidator, setStoredItem } from "./user-storage";
 
 const PROFILE_KEY = "wl1-studio.parameter-profiles.v1";
 const PERSONALIZATION_KEY = "wl1-studio.personalization.v1";
 
+const validProducts: readonly ProductId[] = [
+  "wl1", "piano", "gamebox", "nfc", "sticks3", "pet", "knob", "motor", "programmer",
+];
+
 export const defaultPersonalization: PersonalizationSettings = {
   accent: "azure",
+  themeMode: "light",
   glassStrength: "balanced",
   reducedMotion: false,
   compactTelemetry: false,
   robotName: "WL1 · Aurora",
   ledColor: "#6d7cff",
   bootPose: "balanced",
+  recentProducts: [],
 };
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -50,10 +56,20 @@ export function sanitizeProfiles(value: unknown): ParameterProfile[] {
 
 export function sanitizePersonalization(value: unknown): PersonalizationSettings {
   if (!isRecord(value)) return { ...defaultPersonalization };
+  const recentRaw = Array.isArray(value.recentProducts) ? value.recentProducts : [];
+  const recentProducts: ProductId[] = [];
+  for (const item of recentRaw) {
+    if (oneOf(item, validProducts) && !recentProducts.includes(item) && recentProducts.length < 4) {
+      recentProducts.push(item);
+    }
+  }
   return {
     accent: oneOf(value.accent, ["azure", "violet", "coral", "mint"] as const)
       ? value.accent
       : defaultPersonalization.accent,
+    themeMode: oneOf(value.themeMode, ["light", "dark", "system"] as const)
+      ? value.themeMode
+      : defaultPersonalization.themeMode,
     glassStrength: oneOf(value.glassStrength, ["soft", "balanced", "clear"] as const)
       ? value.glassStrength
       : defaultPersonalization.glassStrength,
@@ -72,6 +88,7 @@ export function sanitizePersonalization(value: unknown): PersonalizationSettings
     bootPose: oneOf(value.bootPose, ["balanced", "low", "last"] as const)
       ? value.bootPose
       : defaultPersonalization.bootPose,
+    recentProducts,
   };
 }
 

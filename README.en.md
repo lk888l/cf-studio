@@ -22,8 +22,8 @@ and carries the acquired address into probe lookup. Passwords are not saved in d
 
 The shared workspace supports chip identification, full Flash reads, hex/ASCII browsing,
 BIN backups, BIN/HEX/ELF/AXF programming, verification, main-Flash erase, and reset.
-Device ID and measured capacity select configurations for medium-density STM32F1,
-STM32F411, and STM32G431; JTAG also requires a compatible target.
+The core, device ID and measured capacity select a profile from the [shared STM32 table](docs/programmer.md#支持的目标).
+JTAG also requires a compatible target.
 The G431 USB/SWD erase/blank-check/restore cycle passed, including independent OpenOCD readback.
 Wi-Fi SWD/JTAG initialization and expected identification failures without a target passed on
 `172.18.7.163`. Wireless target reads and writes still require validation with a target board.
@@ -67,6 +67,12 @@ The current compatibility scope has two layers: the committed HEAD baseline and 
 - When telemetry is requested, the frontend disarms real-time control after a channel becomes stale. Rust locks the session after a wider two-second window, repeated parse failures, or frame-boundary loss. All stream-disable commands remain best effort.
 
 See the [Firmware Integration Guide](docs/firmware-integration.md) for the complete protocol boundary.
+
+## Standalone MCU Programmer
+
+Open **单片机烧录器** from the product library or launch **MCU Programmer** directly. The first version uses USB ST-Link over SWD. It identifies supported STM32 targets, programs BIN, Intel HEX, ELF and AXF files with read-back verification, and supports separate verification, reset, full main-Flash backups and confirmed erase.
+
+Use `npm run dev:programmer` for development and `npm run build:programmer` to build the executable. The default Windows output is `src-tauri/target/programmer/release/mcu-programmer.exe`. The general-purpose tool can overwrite bootloaders and settings anywhere in main Flash. Use the GameBox workspace to preserve its settings partition. See the [programmer guide and device table](docs/programmer.md).
 
 ## WL1 firmware and Flash
 

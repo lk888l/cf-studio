@@ -88,8 +88,11 @@ pub async fn firmware_install_usb_support(
     sticks3: Option<bool>,
 ) -> Result<String, String> {
     let sticks3 = sticks3.unwrap_or(false);
+    if sticks3 && crate::programmer::is_standalone(&app) {
+        return Err("单片机烧录器仅支持设置 ST-Link 驱动".into());
+    }
     validate_confirmation(confirmed, sticks3)?;
-    let guard = reserve(&app)?;
+    let guard = reserve(&app, !sticks3)?;
     let state = app.state::<FirmwareState>().inner().clone();
     state.progress("usb-setup", "等待系统管理员授权并设置 USB 支持…", 0, None);
     tauri::async_runtime::spawn_blocking(move || {

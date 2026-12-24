@@ -1,6 +1,7 @@
 import {
   type ChipInfo as GeneratedChipInfo,
   commands,
+  type FirmwareFamily,
   type FirmwareReport_Serialize,
   type FirmwareStatus_Serialize,
   type ImageFormat,
@@ -19,13 +20,18 @@ export const FLASH_START = 0x08000000;
 export const MAX_FIRMWARE_SIZE = 16 * 1024 * 1024;
 export const FLASH_PAGE_SIZE = 256;
 export type FirmwareChip = TargetSelection;
-export type FirmwareProduct = "wl1" | "gamebox" | "sticks3";
+export type FirmwareProduct = "wl1" | "gamebox" | "sticks3" | "programmer";
 export type FirmwareFormat = ImageFormat;
+
+const automaticStm32 = {
+  chip: "auto", label: "自动识别 STM32", flashSize: null, programSize: null, canErase: true, backupPrefix: "SWD",
+} as const;
 
 export const FIRMWARE_TARGETS = {
   wl1: { chip: "stm32f411ceu", label: "STM32F411CEU", flashSize: 512 * 1024, programSize: 512 * 1024, canErase: true, backupPrefix: "WL1" },
   gamebox: { chip: "stm32f103c8t6", label: "STM32F103C8T6", flashSize: 64 * 1024, programSize: GAMEBOX_APPLICATION_BYTES, canErase: false, backupPrefix: "GameBox" },
-  sticks3: { chip: "auto", label: "自动识别 STM32", flashSize: null, programSize: null, canErase: true, backupPrefix: "SWD" },
+  sticks3: automaticStm32,
+  programmer: automaticStm32,
 } as const satisfies Record<FirmwareProduct, FirmwareTarget>;
 
 export interface FirmwareTarget {
@@ -39,8 +45,8 @@ export interface FirmwareTarget {
 
 export function resolveFirmwareTarget(product: FirmwareProduct, detected: ChipInfo | null): FirmwareTarget {
   const profile = FIRMWARE_TARGETS[product];
-  if (product !== "sticks3" || !detected) return profile;
-  return { ...profile, label: detected.name, flashSize: detected.flashSize, programSize: detected.flashSize, backupPrefix: detected.name };
+  if (profile.chip !== "auto" || !detected) return profile;
+  return { ...profile, label: detected.name, flashSize: detected.flashSize, programSize: detected.flashSize, backupPrefix: detected.name.replaceAll("/", "-") };
 }
 
 export interface ProbeOption extends ProbeOption_Serialize {
@@ -60,10 +66,39 @@ export function mergeStickS3Probes(usb: ProbeOption[], network: readonly Network
 
 export type ProbeConfig = ProbeConfig_Deserialize;
 export type FirmwareImage = ImageRequest;
-export type { ImageSummary, UsbSupport };
+export type { FirmwareFamily, ImageSummary, UsbSupport };
 export type FirmwareStatus = FirmwareStatus_Serialize;
 export type ChipInfo = Omit<GeneratedChipInfo, "protocol"> & { protocol?: DapProtocol };
 export type FirmwareReport = Omit<FirmwareReport_Serialize, "chip"> & { chip: ChipInfo };
+
+export function matchesFirmwareTarget(product: FirmwareProduct, probeId: string, protocol: DapProtocol, info: ChipInfo): boolean {
+  const profile = FIRMWARE_TARGETS[product];
+  return info.probeId === probeId && (info.protocol ?? "swd") === protocol
+    && (profile.chip === "auto" || info.name === profile.label);
+}
+
+export function firmwareProbeConfig({ product, probe, protocol, speedKhz, connectUnderReset, detected }: {
+  product: FirmwareProduct;
+  probe: ProbeOption;
+  protocol: DapProtocol;
+  speedKhz: number;
+  connectUnderReset: boolean;
+  detected: ChipInfo | null;
+}): ProbeConfig {
+  const chip = FIRMWARE_TARGETS[product].chip;
+  const config: ProbeConfig = { probeId: probe.id, chip, speedKhz, connectUnderReset };
+  if (product === "programmer") {
+    config.stlinkOnly = true;
+    config.protocol = "swd";
+  } else if (product === "sticks3") {
+    config.protocol = protocol;
+    if (probe.network) config.network = probe.network;
+  }
+  if (chip === "auto" && detected && matchesFirmwareTarget(product, probe.id, config.protocol ?? "swd", detected)) {
+    config.expectedTarget = { deviceId: detected.deviceId, flashSize: detected.flashSize, uid: detected.uid };
+  }
+  return config;
+}
 
 export function sameFlashTarget(a: ChipInfo, b: ChipInfo): boolean {
   return a.probeId === b.probeId && (a.protocol ?? "swd") === (b.protocol ?? "swd") && a.deviceId === b.deviceId && a.flashSize === b.flashSize && a.uid === b.uid;
@@ -91,7 +126,8 @@ async function desktop<T>(run: () => Promise<T>): Promise<T> {
 
 export const firmwareApi = {
   status: () => desktop(() => commands.firmwareStatus()),
-  listProbes: () => desktop<ProbeOption[]>(() => commands.firmwareListProbes()),
+  listProbes: (product: FirmwareProduct) => desktop<ProbeOption[]>(() => commands.firmwareListProbes(product === "programmer" ? true : null)),
+  targetFamilies: () => desktop(() => commands.firmwareTargetFamilies()),
   inspect: (image: FirmwareImage) => desktop(() => commands.firmwareInspect(image)),
   read: (config: ProbeConfig) => desktop(() => commands.firmwareRead(config)),
   identify: (config: ProbeConfig) => desktop(() => commands.firmwareIdentify(config)),

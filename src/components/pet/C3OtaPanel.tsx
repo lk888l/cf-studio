@@ -17,7 +17,19 @@ import {
   type Firmware,
 } from "../../lib/c3-ota-desktop";
 
-export function C3OtaPanel({ onBusy }: { onBusy: (active: boolean) => void }) {
+export interface C3OtaStatusSummary {
+  label: string;
+  online: boolean;
+  busy: boolean;
+}
+
+export function C3OtaPanel({
+  onBusy,
+  onStatusChange,
+}: {
+  onBusy: (active: boolean) => void;
+  onStatusChange?: (summary: C3OtaStatusSummary) => void;
+}) {
   const [transport, setTransport] = useState<"wifi" | "ble">("wifi");
   const [devices, setDevices] = useState<BleDevice[]>([]), [deviceId, setDeviceId] = useState("");
   const device = devices.find((entry) => entry.id === deviceId);
@@ -39,6 +51,14 @@ export function C3OtaPanel({ onBusy }: { onBusy: (active: boolean) => void }) {
   const [installing, setInstalling] = useState(false);
   const newer = !!firmware && !!status && newerFirmware(firmware.info.version, status.running);
   const readyToInstall = bluetooth ? !!device && newer && !status?.busy : code.length === 6;
+  useEffect(() => {
+    const label = busy
+      ? (installing ? "固件写入中 · 暂不可切换" : "操作进行中 · 暂不可切换")
+      : status
+        ? `${bluetooth ? "蓝牙" : "Wi-Fi"} · v${status.running}`
+        : `${bluetooth ? "蓝牙" : "Wi-Fi"} · 未读取设备`;
+    onStatusChange?.({ label, online: Boolean(status), busy });
+  }, [bluetooth, busy, installing, onStatusChange, status]);
   useEffect(() => {
     mounted.current = true;
     return () => {

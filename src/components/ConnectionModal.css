@@ -1,8 +1,14 @@
 .device-link {
   min-width: 0;
-  padding: 14px 16px 9px;
-  border-radius: 19px;
+  padding: 12px 15px 8px;
+  border-radius: 17px;
   scroll-margin-top: 90px;
+}
+.device-link.is-connected {
+  padding: 9px 14px;
+}
+.device-link.is-connected .device-link__details {
+  margin-top: 4px;
 }
 
 .device-link__main { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; }

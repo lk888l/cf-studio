@@ -1,0 +1,81 @@
+.programmer-studio {
+  min-height: 100vh;
+  padding: clamp(16px, 2.6vw, 34px) clamp(16px, 4vw, 60px) 38px;
+  background:
+    radial-gradient(ellipse at 10% 0%, #c9ddfb99, transparent 38rem),
+    radial-gradient(ellipse at 98% 68%, #bdebe980, transparent 34rem),
+    linear-gradient(125deg, #f0f6fc, #f8fbff 70%, #e7f4f7);
+  --muted: #576984;
+}
+
+.programmer-workspace { max-width: 1220px; margin-inline: auto; }
+.programmer-header { display: flex; align-items: center; gap: 14px; margin: 0 2px 22px; }
+.programmer-header .brand-mark { flex-shrink: 0; }
+.programmer-header h1 { font-size: 23px; letter-spacing: -.025em; }
+.programmer-header p { margin-top: 3px; font: 12px/1.4 Consolas, monospace; color: var(--muted); }
+.programmer-header p span { color: var(--accent); }
+.programmer-mode { display: flex; align-items: center; gap: 7px; margin-left: auto; font-size: 12px; color: var(--accent-deep); }
+.programmer-header .secondary-button { font-size: 13px; }
+.programmer-guide:not([hidden]) { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; padding: 20px; margin-bottom: 16px; }
+.programmer-guide h2 { font-size: 15px; }
+.programmer-guide p { margin-top: 8px; font-size: 13px; line-height: 1.75; color: var(--muted); }
+.programmer-pins { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.programmer-pins code { padding: 4px 8px; color: var(--accent-deep); background: var(--accent-soft); border-radius: 6px; font-size: 12px; }
+
+.programmer-studio .wl1-firmware {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+.programmer-studio .wl1-fw-operations { display: contents; }
+.programmer-studio :is(.wl1-fw-warning, .wl1-fw-notice, .wl1-fw-progress, .wl1-fw-viewer) { grid-column: 1 / -1; }
+.programmer-studio .wl1-fw-warning { align-items: center; padding: 10px 16px; }
+.programmer-studio .wl1-fw-warning svg { margin: 0; }
+.programmer-studio .wl1-fw-target, .programmer-studio .wl1-fw-flash { display: flex; flex-direction: column; grid-row: auto; }
+.programmer-studio .wl1-fw-card { padding: 20px 22px; }
+.programmer-studio .wl1-fw-card > header { min-height: 34px; margin-bottom: 14px; }
+.programmer-studio .wl1-fw-probe-actions .secondary-button { min-height: 34px; font-size: 12px; }
+.programmer-studio .wl1-fw-fields { min-width: 0; grid-template-columns: minmax(0, 1fr) 134px; gap: 12px; }
+.programmer-studio .wl1-fw-fields label { min-width: 0; }
+.programmer-studio .wl1-fw-probe { grid-column: 1 / -1; }
+.programmer-studio .wl1-fw-fields :is(input:not([type="checkbox"]), select) { height: 39px; font-size: 13px; }
+.programmer-studio .wl1-fw-actions, .programmer-studio .wl1-fw-write-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.programmer-studio .wl1-fw-write-actions, .programmer-studio .wl1-fw-support { margin-top: auto; }
+.programmer-studio .wl1-fw-flash .wl1-fw-hint + .wl1-fw-hint { margin-top: 0; }
+.programmer-studio .wl1-fw-file { min-height: 118px; padding: 16px; }
+.programmer-studio .wl1-fw-file:has(input:not(:disabled)):hover { background: var(--accent-soft); }
+.programmer-studio .wl1-fw-address input { font-family: Consolas, monospace; }
+.programmer-studio .wl1-fw-image { grid-template-columns: minmax(0, 1fr); }
+.programmer-studio .wl1-fw-progress {
+  order: 1;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  column-gap: 18px;
+  align-items: center;
+  padding-block: 14px;
+}
+.programmer-studio .wl1-fw-progress > header { margin: 0; }
+.programmer-studio .wl1-fw-progress > :is(progress, small, .wl1-fw-chip) { grid-column: 1 / -1; margin-top: 8px; }
+.programmer-studio .wl1-fw-progress[data-busy="true"] { position: sticky; bottom: 12px; z-index: 3; background-color: #f4f9ff; }
+.programmer-studio :is(.wl1-fw-read, .wl1-fw-erase) { order: 2; display: flex; flex-direction: column; }
+.programmer-studio :is(.wl1-fw-read, .wl1-fw-erase) button { margin-top: auto; }
+.programmer-studio .wl1-fw-viewer { order: 3; }
+.programmer-studio .wl1-fw-dialog { max-height: calc(100vh - 40px); overflow: auto; overflow-wrap: anywhere; }
+.programmer-studio .wl1-fw-dialog.liquid-glass[data-liquid-glass="refractive"] { --liquid-tint: rgba(249,252,255,.92); }
+
+@media (max-width: 960px) {
+  .programmer-studio { padding: 16px; }
+  .programmer-studio .wl1-fw-card { padding: 16px; }
+  .programmer-studio .wl1-fw-fields { grid-template-columns: minmax(0, 1fr) 110px; }
+  .programmer-studio .wl1-fw-write-actions button { padding-inline: 8px; font-size: 12px; }
+}
+@media (max-width: 790px) {
+  .programmer-header { flex-wrap: wrap; gap: 10px; }
+  .programmer-header h1 { font-size: 20px; }
+  .programmer-mode { display: none; }
+  .programmer-header button:last-child { margin-left: auto; }
+  .programmer-studio .wl1-firmware, .programmer-guide:not([hidden]), .programmer-studio .wl1-fw-progress { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 450px) {
+  .programmer-studio .wl1-fw-fields, .programmer-studio .wl1-fw-write-actions { grid-template-columns: minmax(0, 1fr); }
+  .programmer-studio .wl1-fw-pager form { flex-wrap: wrap; }
+}

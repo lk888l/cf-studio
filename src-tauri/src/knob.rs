@@ -2,16 +2,17 @@
 //! The ESP32 owns its motor loop. Connecting only reads status; detaching,
 //! dropping a session, or losing transport never sends a motor command.
 use crate::bindings::JsU64;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use serialport::SerialPort;
 use smartknob_core::{
     knob_configure_payload, knob_error_message, knob_wheel_gain_bounds, parse_knob_telemetry,
     validate_calibration_options, validate_knob_request_size, validate_knob_wheel_gain,
-    KnobCalibrationOptions, KnobConfig, KnobReferenceModes, KnobSimpleOp, KnobTelemetry,
-    KnobWheelConfig, ParsedKnobTelemetry,
+    KnobCalibrationOptions, KnobConfig, KnobReferenceModes, KnobRunState, KnobSimpleOp,
+    KnobTelemetry, KnobWheelConfig, ParsedKnobTelemetry,
 };
 use specta::Type;
+use std::collections::HashMap;
 use std::io::{ErrorKind, Read, Write};
 use std::sync::{
     atomic::{AtomicU64, Ordering},
@@ -57,6 +58,7 @@ fn valid_request(request: &Value) -> bool {
                 "status"
                     | "configure"
                     | "calibrate"
+                    | "calibrate_cogging"
                     | "enable"
                     | "disable"
                     | "clear"
@@ -273,6 +275,30 @@ impl KnobState {
             .as_mut()
             .filter(|s| s.id == id)
             .ok_or("旋钮会话已失效")?;
+        if request["op"] == "calibrate_cogging" {
+            let status = &session
+                .last_parsed
+                .as_ref()
+                .ok_or("请先读取旋钮状态")?
+                .telemetry;
+            let Some(report) = &status.cogging_report else {
+                return Err("当前固件不支持齿槽标定".into());
+            };
+            if status.config.cogging.is_none() || status.cogging.is_none() {
+                return Err("当前固件未提供齿槽补偿参数".into());
+            }
+            if status.state != KnobRunState::Idle || status.fault != "none" || report.busy {
+                return Err("请先停机并清除故障后再进行齿槽标定".into());
+            }
+            if !status.calibration.valid
+                || !status
+                    .calibration_quality
+                    .as_ref()
+                    .is_some_and(|q| q.verified)
+            {
+                return Err(knob_error_message("verified_calibration_required").into());
+            }
+        }
         if request["op"] == "wheel_configure" {
             let (min, max) = knob_wheel_gain_bounds(
                 session
@@ -410,6 +436,371 @@ impl KnobState {
             .ok_or_else(|| "设备没有提供参考默认参数".into())
     }
 }
+const BRACELET_LABEL_PREFIX: &str = "knob-bracelet-";
+const BRACELET_DEFAULT_WIDTH: f64 = 520.0;
+const BRACELET_DEFAULT_HEIGHT: f64 = 640.0;
+const BRACELET_MIN_WIDTH: f64 = 136.0;
+const BRACELET_MIN_HEIGHT: f64 = 168.0;
+const BRACELET_MIN_PET_SIZE: f64 = 80.0;
+
+#[derive(Clone, Debug, PartialEq)]
+struct BraceletSavedWindow {
+    inner_width: f64,
+    inner_height: f64,
+    stage_offset_x: f64,
+    stage_offset_y: f64,
+    frame_left_px: i32,
+    frame_top_px: i32,
+}
+
+#[derive(Default)]
+struct BraceletWindowRecord {
+    pet_mode: bool,
+    always_on_top: bool,
+    saved_normal: Option<BraceletSavedWindow>,
+}
+
+#[derive(Default)]
+pub struct BraceletWindowState(Mutex<HashMap<String, BraceletWindowRecord>>);
+
+#[derive(Clone, Debug, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct BraceletModeRequest {
+    pub pet_mode: bool,
+    pub always_on_top: bool,
+    pub stage_x: Option<f64>,
+    pub stage_y: Option<f64>,
+    pub stage_size: Option<f64>,
+}
+
+#[derive(Clone, Debug, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct BraceletWindowMode {
+    pub pet_mode: bool,
+    pub always_on_top: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct PhysicalBounds {
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+}
+
+fn ensure_bracelet_window(window: &tauri::WebviewWindow) -> Result<(), String> {
+    if window.label().starts_with(BRACELET_LABEL_PREFIX) {
+        Ok(())
+    } else {
+        Err("仅电子手串独立窗口支持此操作".into())
+    }
+}
+
+fn bracelet_enter_pet_geometry(
+    inner_size_px: (u32, u32),
+    inner_pos_px: (i32, i32),
+    outer_pos_px: (i32, i32),
+    scale: f64,
+    stage_x: Option<f64>,
+    stage_y: Option<f64>,
+    stage_size: Option<f64>,
+) -> (BraceletSavedWindow, f64, (i32, i32)) {
+    let scale = if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    };
+    let inner_width =
+        (inner_size_px.0 as f64 / scale).clamp(BRACELET_MIN_WIDTH, BRACELET_DEFAULT_WIDTH);
+    let inner_height =
+        (inner_size_px.1 as f64 / scale).clamp(BRACELET_MIN_HEIGHT, BRACELET_DEFAULT_HEIGHT);
+    let max_stage = inner_width.min(inner_height);
+    let min_stage = BRACELET_MIN_PET_SIZE.min(max_stage);
+    let pet_size = match stage_size {
+        Some(size) if size.is_finite() && size > 0.0 => size.clamp(min_stage, max_stage),
+        _ => max_stage,
+    };
+    let max_x = (inner_width - pet_size).max(0.0);
+    let max_y = (inner_height - pet_size).max(0.0);
+    let stage_offset_x = match stage_x {
+        Some(x) if x.is_finite() => x.clamp(0.0, max_x),
+        _ => max_x / 2.0,
+    };
+    let stage_offset_y = match stage_y {
+        Some(y) if y.is_finite() => y.clamp(0.0, max_y),
+        _ => max_y / 2.0,
+    };
+    let frame_left_px = inner_pos_px.0.saturating_sub(outer_pos_px.0);
+    let frame_top_px = inner_pos_px.1.saturating_sub(outer_pos_px.1);
+    let pet_x = inner_pos_px
+        .0
+        .saturating_add((stage_offset_x * scale).round() as i32);
+    let pet_y = inner_pos_px
+        .1
+        .saturating_add((stage_offset_y * scale).round() as i32);
+    let saved = BraceletSavedWindow {
+        inner_width,
+        inner_height,
+        stage_offset_x,
+        stage_offset_y,
+        frame_left_px,
+        frame_top_px,
+    };
+    (saved, pet_size, (pet_x, pet_y))
+}
+
+fn bracelet_restore_outer_position(
+    pet_pos_px: (i32, i32),
+    scale: f64,
+    saved: &BraceletSavedWindow,
+    bounds: Option<PhysicalBounds>,
+) -> (i32, i32) {
+    let scale = if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    };
+    let mut x = pet_pos_px
+        .0
+        .saturating_sub((saved.stage_offset_x * scale).round() as i32)
+        .saturating_sub(saved.frame_left_px);
+    let mut y = pet_pos_px
+        .1
+        .saturating_sub((saved.stage_offset_y * scale).round() as i32)
+        .saturating_sub(saved.frame_top_px);
+    if let Some(area) = bounds {
+        let outer_w = (saved.inner_width * scale).round() as i32 + saved.frame_left_px * 2;
+        let outer_h =
+            (saved.inner_height * scale).round() as i32 + saved.frame_top_px + saved.frame_left_px;
+        let max_x = area
+            .x
+            .saturating_add(area.width as i32)
+            .saturating_sub(outer_w.min(area.width as i32));
+        let max_y = area
+            .y
+            .saturating_add(area.height as i32)
+            .saturating_sub(outer_h.min(area.height as i32));
+        x = x.clamp(area.x, max_x.max(area.x));
+        y = y.clamp(area.y, max_y.max(area.y));
+    }
+    (x, y)
+}
+
+/// The studio owns the serial session. Its companion only receives display frames.
+#[tauri::command]
+pub async fn knob_bracelet_window(
+    window: tauri::WebviewWindow,
+    channel: u32,
+    open: bool,
+) -> Result<(), String> {
+    if window.label() != "main" {
+        return Err("请从智能旋钮工作台打开电子手串".into());
+    }
+    let app = window.app_handle();
+    let label = format!("{BRACELET_LABEL_PREFIX}{channel}");
+    if let Some(child) = app.get_webview_window(&label) {
+        if !open {
+            if let Ok(mut records) = app.state::<BraceletWindowState>().0.lock() {
+                records.remove(&label);
+            }
+            return child.destroy().map_err(|error| error.to_string());
+        }
+        child.unminimize().map_err(|error| error.to_string())?;
+        child.show().map_err(|error| error.to_string())?;
+        return child.set_focus().map_err(|error| error.to_string());
+    }
+    if open {
+        crate::desktop::ensure_foreground(app)?;
+        let url = tauri::WebviewUrl::App(format!("bracelet.html?channel={channel}").into());
+        let created = tauri::WebviewWindowBuilder::new(app, &label, url)
+            .title("电子手串 · Smart Knob")
+            .transparent(true)
+            .shadow(false)
+            .decorations(true)
+            .resizable(true)
+            .maximizable(false)
+            .inner_size(BRACELET_DEFAULT_WIDTH, BRACELET_DEFAULT_HEIGHT)
+            .min_inner_size(BRACELET_MIN_WIDTH, BRACELET_MIN_HEIGHT)
+            .max_inner_size(BRACELET_DEFAULT_WIDTH, BRACELET_DEFAULT_HEIGHT)
+            .center()
+            .build()
+            .map_err(|error| format!("无法打开电子手串：{error}"))?;
+        let app_handle = app.clone();
+        let tracked_label = label;
+        created.on_window_event(move |event| {
+            if matches!(event, tauri::WindowEvent::Destroyed) {
+                if let Ok(mut records) = app_handle.state::<BraceletWindowState>().0.lock() {
+                    records.remove(&tracked_label);
+                }
+            }
+        });
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn knob_bracelet_set_mode(
+    window: tauri::WebviewWindow,
+    request: BraceletModeRequest,
+) -> Result<BraceletWindowMode, String> {
+    ensure_bracelet_window(&window)?;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let target = window.clone();
+    window
+        .run_on_main_thread(move || {
+            let result = apply_bracelet_window_mode(&target, request);
+            let _ = tx.send(result);
+        })
+        .map_err(|error| format!("无法切换电子手串窗口模式：{error}"))?;
+    rx.await
+        .map_err(|_| "电子手串窗口模式切换已取消".to_string())?
+}
+
+fn apply_bracelet_window_mode(
+    window: &tauri::WebviewWindow,
+    request: BraceletModeRequest,
+) -> Result<BraceletWindowMode, String> {
+    let label = window.label().to_string();
+    let app = window.app_handle();
+    let state = app.state::<BraceletWindowState>();
+    let (was_pet, saved_normal) = {
+        let records = state.0.lock().map_err(|_| "电子手串窗口状态锁已损坏")?;
+        records
+            .get(&label)
+            .map(|record| (record.pet_mode, record.saved_normal.clone()))
+            .unwrap_or((false, None))
+    };
+
+    if request.pet_mode == was_pet {
+        window
+            .set_always_on_top(request.always_on_top)
+            .map_err(|error| error.to_string())?;
+        let mut records = state.0.lock().map_err(|_| "电子手串窗口状态锁已损坏")?;
+        let record = records.entry(label).or_default();
+        record.always_on_top = request.always_on_top;
+        return Ok(BraceletWindowMode {
+            pet_mode: record.pet_mode,
+            always_on_top: record.always_on_top,
+        });
+    }
+
+    let scale = window.scale_factor().map_err(|error| error.to_string())?;
+    if request.pet_mode {
+        let inner_size = window.inner_size().map_err(|error| error.to_string())?;
+        let inner_pos = window.inner_position().map_err(|error| error.to_string())?;
+        let outer_pos = window.outer_position().map_err(|error| error.to_string())?;
+        let (saved, pet_size, (pet_x, pet_y)) = bracelet_enter_pet_geometry(
+            (inner_size.width, inner_size.height),
+            (inner_pos.x, inner_pos.y),
+            (outer_pos.x, outer_pos.y),
+            scale,
+            request.stage_x,
+            request.stage_y,
+            request.stage_size,
+        );
+        window
+            .set_resizable(false)
+            .map_err(|error| error.to_string())?;
+        let _ = window.set_shadow(false);
+        window
+            .set_decorations(false)
+            .map_err(|error| error.to_string())?;
+        window
+            .set_min_size::<tauri::LogicalSize<f64>>(None)
+            .map_err(|error| error.to_string())?;
+        window
+            .set_max_size::<tauri::LogicalSize<f64>>(None)
+            .map_err(|error| error.to_string())?;
+        window
+            .set_size(tauri::LogicalSize::new(pet_size, pet_size))
+            .map_err(|error| error.to_string())?;
+        window
+            .set_position(tauri::PhysicalPosition::new(pet_x, pet_y))
+            .map_err(|error| error.to_string())?;
+        window
+            .set_always_on_top(request.always_on_top)
+            .map_err(|error| error.to_string())?;
+        let mut records = state.0.lock().map_err(|_| "电子手串窗口状态锁已损坏")?;
+        let record = records.entry(label).or_default();
+        record.pet_mode = true;
+        record.always_on_top = request.always_on_top;
+        record.saved_normal = Some(saved);
+    } else {
+        let pet_pos = window.outer_position().map_err(|error| error.to_string())?;
+        let saved = saved_normal.unwrap_or(BraceletSavedWindow {
+            inner_width: BRACELET_DEFAULT_WIDTH,
+            inner_height: BRACELET_DEFAULT_HEIGHT,
+            stage_offset_x: 0.0,
+            stage_offset_y: 0.0,
+            frame_left_px: 0,
+            frame_top_px: 0,
+        });
+        let bounds = window.current_monitor().ok().flatten().map(|monitor| {
+            let area = monitor.work_area();
+            PhysicalBounds {
+                x: area.position.x,
+                y: area.position.y,
+                width: area.size.width,
+                height: area.size.height,
+            }
+        });
+        let (restore_x, restore_y) =
+            bracelet_restore_outer_position((pet_pos.x, pet_pos.y), scale, &saved, bounds);
+        window
+            .set_decorations(true)
+            .map_err(|error| error.to_string())?;
+        window
+            .set_min_size(Some(tauri::LogicalSize::new(
+                BRACELET_MIN_WIDTH,
+                BRACELET_MIN_HEIGHT,
+            )))
+            .map_err(|error| error.to_string())?;
+        window
+            .set_max_size(Some(tauri::LogicalSize::new(
+                BRACELET_DEFAULT_WIDTH,
+                BRACELET_DEFAULT_HEIGHT,
+            )))
+            .map_err(|error| error.to_string())?;
+        window
+            .set_resizable(true)
+            .map_err(|error| error.to_string())?;
+        window
+            .set_size(tauri::LogicalSize::new(
+                saved.inner_width,
+                saved.inner_height,
+            ))
+            .map_err(|error| error.to_string())?;
+        window
+            .set_position(tauri::PhysicalPosition::new(restore_x, restore_y))
+            .map_err(|error| error.to_string())?;
+        window
+            .set_always_on_top(request.always_on_top)
+            .map_err(|error| error.to_string())?;
+        let mut records = state.0.lock().map_err(|_| "电子手串窗口状态锁已损坏")?;
+        let record = records.entry(label).or_default();
+        record.pet_mode = false;
+        record.always_on_top = request.always_on_top;
+        record.saved_normal = None;
+    }
+
+    Ok(BraceletWindowMode {
+        pet_mode: request.pet_mode,
+        always_on_top: request.always_on_top,
+    })
+}
+
+#[tauri::command]
+pub async fn knob_bracelet_start_dragging(window: tauri::WebviewWindow) -> Result<(), String> {
+    ensure_bracelet_window(&window)?;
+    window.start_dragging().map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub async fn knob_bracelet_close(window: tauri::WebviewWindow) -> Result<(), String> {
+    ensure_bracelet_window(&window)?;
+    window.close().map_err(|error| error.to_string())
+}
+
 #[tauri::command]
 pub async fn knob_connect(app: AppHandle, port_name: String) -> Result<KnobSnapshot, String> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -588,6 +979,58 @@ mod tests {
             mock,
         )
     }
+    #[test]
+    fn cogging_scan_requires_verified_idle_device_and_is_never_automatic() {
+        let packet: Value = serde_json::from_str(include_str!(
+            "../../src/lib/__fixtures__/knob-v32-status.json"
+        ))
+        .unwrap();
+        let (session, mock) = mock_session(32);
+        let state = KnobState::default();
+        mock.lock().unwrap().reply = Some(packet.clone());
+        state.establish(session).unwrap();
+        let scan = || state.command(32, KnobSimpleOp::CalibrateCogging);
+        assert!(scan().is_err()); // No parsed status yet.
+        for (field, value) in [
+            ("/state", json!("active")),
+            ("/fault", json!("overcurrent")),
+            ("/calibration_quality/verified", json!(false)),
+            ("/calibration/valid", json!(false)),
+            ("/cogging_report/busy", json!(true)),
+            ("/cogging_report", Value::Null),
+        ] {
+            let mut blocked = packet.clone();
+            *blocked.pointer_mut(field).unwrap() = value;
+            mock.lock().unwrap().reply = Some(blocked);
+            state.status(32).unwrap();
+            assert!(scan().is_err());
+        }
+        mock.lock().unwrap().reply = Some(packet.clone());
+        state.status(32).unwrap();
+        assert!(mock
+            .lock()
+            .unwrap()
+            .requests
+            .iter()
+            .all(|r| r["op"] == "status"));
+        let mut started = packet;
+        started["state"] = json!("offsets");
+        started["cogging_report"]["busy"] = json!(true);
+        mock.lock().unwrap().reply = Some(started);
+        assert!(scan().unwrap().cogging_report.unwrap().busy);
+        assert!(scan().is_err());
+        let guard = mock.lock().unwrap();
+        assert_eq!(guard.requests.last().unwrap()["op"], "calibrate_cogging");
+        assert_eq!(
+            guard
+                .requests
+                .iter()
+                .filter(|r| r["op"] != "status")
+                .count(),
+            1
+        );
+    }
+
     #[test]
     fn wheel_configure_validates_required_gain_before_writing() {
         for wheel in [
@@ -1531,6 +1974,73 @@ mod tests {
         assert!(!valid_request(&json!({"op":"reboot"})));
         assert!(!valid_request(&json!({"op":"configure","config":null})));
         assert!(valid_request(&json!({"op":"disable"})));
+    }
+
+    #[test]
+    fn bracelet_pet_geometry_preserves_current_stage_size_and_roundtrips_position() {
+        let (saved, pet_size, pet_pos) = bracelet_enter_pet_geometry(
+            (450, 555),
+            (312, 240),
+            (300, 194),
+            1.5,
+            Some(25.0),
+            Some(55.0),
+            Some(250.0),
+        );
+        assert_eq!(saved.inner_width, 300.0);
+        assert_eq!(saved.inner_height, 370.0);
+        assert_eq!(pet_size, 250.0);
+        assert_eq!(pet_pos, (350, 323));
+        assert_eq!(saved.frame_left_px, 12);
+        assert_eq!(saved.frame_top_px, 46);
+
+        let moved_pet = (pet_pos.0 + 120, pet_pos.1 - 60);
+        let restored = bracelet_restore_outer_position(
+            moved_pet,
+            1.5,
+            &saved,
+            Some(PhysicalBounds {
+                x: 0,
+                y: 0,
+                width: 2560,
+                height: 1400,
+            }),
+        );
+        assert_eq!(restored, (300 + 120, 194 - 60));
+    }
+
+    #[test]
+    fn bracelet_pet_geometry_clamps_bounds_and_keeps_restored_titlebar_on_screen() {
+        let (saved, pet_size, _) = bracelet_enter_pet_geometry(
+            (90, 100),
+            (100, 100),
+            (92, 62),
+            1.0,
+            Some(-50.0),
+            Some(999.0),
+            Some(900.0),
+        );
+        assert_eq!(saved.inner_width, BRACELET_MIN_WIDTH);
+        assert_eq!(saved.inner_height, BRACELET_MIN_HEIGHT);
+        assert_eq!(pet_size, BRACELET_MIN_WIDTH);
+        assert_eq!(saved.stage_offset_x, 0.0);
+        assert_eq!(
+            saved.stage_offset_y,
+            BRACELET_MIN_HEIGHT - BRACELET_MIN_WIDTH
+        );
+
+        let restored = bracelet_restore_outer_position(
+            (4, 10),
+            1.0,
+            &saved,
+            Some(PhysicalBounds {
+                x: 0,
+                y: 0,
+                width: 1920,
+                height: 1040,
+            }),
+        );
+        assert_eq!(restored, (0, 0));
     }
 }
 

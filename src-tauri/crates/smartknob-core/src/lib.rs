@@ -22,6 +22,7 @@ mod tests {
     const V21_DEFAULTS: &str =
         include_str!("../../../../src/lib/__fixtures__/knob-v21-defaults.json");
     const V22_STATUS: &str = include_str!("../../../../src/lib/__fixtures__/knob-v22-status.json");
+    const V32_STATUS: &str = include_str!("../../../../src/lib/__fixtures__/knob-v32-status.json");
     const V22_DEFAULTS: &str =
         include_str!("../../../../src/lib/__fixtures__/knob-v22-defaults.json");
     const REF_MODES_STATUS: &str =
@@ -29,6 +30,81 @@ mod tests {
 
     fn parse_json(raw: &str) -> Value {
         serde_json::from_str(raw).unwrap()
+    }
+
+    #[test]
+    fn cogging_changes_are_independent_of_modes_and_preserve_the_wire_config() {
+        let mut wire = parse_json(V32_STATUS);
+        wire["state"] = json!("active");
+        wire["config"]["cogging"]["device_extension"] = json!(42);
+        let parsed = parse_knob_telemetry(wire.clone()).unwrap();
+        let sample = &parsed.telemetry;
+        let table = sample.cogging.as_ref().unwrap();
+        assert!(table.valid && !table.active);
+        assert_eq!(table.points, 512);
+        assert_eq!(sample.cogging_report.as_ref().unwrap().stage, "not_run");
+        let payload =
+            |c: &KnobConfig| knob_configure_payload(c, sample, &parsed.wire_config).unwrap();
+        let mut draft = knob_editable_config(&sample.config);
+        draft.mode = 16;
+        assert!(payload(&draft).get("cogging").is_none());
+        draft.mode = sample.config.mode;
+        let group = draft.cogging.as_mut().unwrap();
+        group.gain = 0.8;
+        group.mode_mask = (1 << 16) | (1 << 3);
+        group.enabled = true;
+        group.static_enabled = true;
+        let cfg = payload(&draft);
+        assert_eq!(
+            cfg["cogging"],
+            json!({
+                "gain":0.8, "mode_mask":65544, "enabled":true, "static_enabled":true,
+                "current_limit":wire["config"]["cogging"]["current_limit"], "device_extension":42
+            })
+        );
+        assert_eq!(cfg["current_limit"], wire["config"]["current_limit"]);
+        assert!(cfg.get("frictionless").is_none() && cfg.get("reference_modes").is_none());
+        validate_knob_request_size(&json!({"op":"configure","config":cfg})).unwrap();
+        draft.cogging.as_mut().unwrap().current_limit = 0.1;
+        assert_eq!(payload(&draft)["cogging"]["current_limit"], 0.1);
+        draft.cogging = None;
+        assert!(payload(&draft).get("cogging").is_none());
+    }
+
+    #[test]
+    fn cogging_limits_and_capabilities_are_checked_before_writing() {
+        let mut wire = parse_json(V32_STATUS);
+        for (key, bad) in [
+            ("gain", json!(-0.1)),
+            ("gain", json!(1.01)),
+            ("current_limit", json!(0.1001)),
+            ("mode_mask", json!(131072)),
+            ("mode_mask", json!(-1)),
+            ("mode_mask", json!(0.5)),
+            ("enabled", json!("true")),
+            ("static_enabled", json!(1)),
+        ] {
+            let mut malformed = wire.clone();
+            malformed["config"]["cogging"][key] = bad;
+            assert!(parse_knob_telemetry(malformed).is_err(), "{key}");
+        }
+        wire["cogging"]["valid"] = json!(false);
+        wire["config"]["cogging"]["current_limit"] = json!(fround(0.1));
+        let parsed = parse_knob_telemetry(wire).unwrap();
+        let sample = &parsed.telemetry;
+        let mut draft = knob_editable_config(&sample.config);
+        let check = |c: &KnobConfig| knob_configure_payload(c, sample, &parsed.wire_config);
+        draft.cogging.as_mut().unwrap().enabled = true;
+        assert!(check(&draft).unwrap_err().contains("标定"));
+        draft.cogging.as_mut().unwrap().enabled = false;
+        draft.cogging.as_mut().unwrap().gain = f64::NAN;
+        assert!(check(&draft).is_err());
+        draft.cogging.as_mut().unwrap().gain = 0.8;
+        assert!(check(&draft).is_ok());
+        let legacy = parse_knob_telemetry(parse_json(V22_STATUS)).unwrap();
+        let mut old = knob_editable_config(&legacy.telemetry.config);
+        old.cogging = draft.cogging;
+        assert!(knob_configure_payload(&old, &legacy.telemetry, &legacy.wire_config).is_err());
     }
 
     #[test]
@@ -42,7 +118,96 @@ mod tests {
         assert_eq!(limits.current_limit, 0.35);
         assert_eq!(sample.config.current_limit, 0.8);
         assert_eq!(sample.config.strength, 10.0);
+        assert_eq!(limits.spring_limit, None);
+        wire["detent_limits"]["spring_limit"] = json!(0.33);
+        wire["detent_limits"]["reversal_speed"] = json!(5.3);
+        let fresh = parse_knob_telemetry(wire.clone()).unwrap().telemetry;
+        let updated = fresh.detent_limits.unwrap();
+        assert_eq!(updated.spring_limit, Some(0.33));
+        assert_eq!(updated.reversal_speed, Some(5.3));
+        wire["detent_limits"]["reversal_speed"] = json!(-1);
+        assert!(parse_knob_telemetry(wire.clone()).is_err());
+        wire["detent_limits"]["reversal_speed"] = json!(0);
         wire["detent_limits"]["strength_limit"] = json!(-1);
+        assert!(parse_knob_telemetry(wire).is_err());
+    }
+
+    #[test]
+    fn voltage_step_counts_are_optional_unsigned_values() {
+        let mut wire = base_packet();
+        let parsed = parse_knob_telemetry(wire.clone()).unwrap().telemetry;
+        assert_eq!(parsed.bus_voltage_comparisons, None);
+        wire["bus_voltage_comparisons"] = json!(1500);
+        wire["bus_voltage_raw_steps"] = json!(6);
+        wire["bus_voltage_filtered_steps"] = json!(0);
+        let parsed = parse_knob_telemetry(wire.clone()).unwrap().telemetry;
+        assert_eq!(parsed.bus_voltage_comparisons, Some(1500));
+        assert_eq!(parsed.bus_voltage_raw_steps, Some(6));
+        assert_eq!(parsed.bus_voltage_filtered_steps, Some(0));
+        wire["bus_voltage_raw_steps"] = json!(-1);
+        assert!(parse_knob_telemetry(wire).is_err());
+    }
+
+    #[test]
+    fn zero_current_diagnostics_are_optional_and_per_phase() {
+        let mut wire = base_packet();
+        wire["offset_noise_a"] = json!([0.019, 0.03, 0.026]);
+        wire["offset_drift_a"] = json!([0, 0.022678, 0]);
+        wire["endstop_released_turns"] = json!(10);
+        let parsed = parse_knob_telemetry(wire.clone()).unwrap().telemetry;
+        assert_eq!(parsed.offset_noise_a.unwrap()[2], 0.026);
+        assert_eq!(parsed.offset_drift_a.unwrap()[1], 0.022678);
+        assert_eq!(parsed.endstop_released_turns, Some(10));
+        wire["endstop_released_turns"] = json!(1.5);
+        assert!(parse_knob_telemetry(wire.clone()).is_err());
+        wire["endstop_released_turns"] = json!(0);
+        for key in ["offset_noise_a", "offset_drift_a"] {
+            for bad in [json!([0, 0]), json!([0, -0.001, 0])] {
+                wire[key] = bad;
+                assert!(parse_knob_telemetry(wire.clone()).is_err());
+            }
+            wire[key] = json!([0, 0, 0]);
+        }
+        assert!(parse_knob_telemetry(wire).is_ok());
+    }
+
+    #[test]
+    fn current_estimate_is_separate_from_adc_telemetry() {
+        let mut wire = base_packet();
+        let measured = parse_knob_telemetry(wire.clone()).unwrap().telemetry;
+        wire["current_observer"] = json!({
+            "mode":"ekf_ff", "valid":true, "used":true, "id":0.004, "iq":0.013,
+            "common_a":-0.009
+        });
+        let parsed = parse_knob_telemetry(wire.clone()).unwrap().telemetry;
+        assert_eq!(parsed.iq, measured.iq);
+        let observer = parsed.current_observer.unwrap();
+        assert_eq!(observer.iq, 0.013);
+        assert_eq!(observer.common_a, Some(-0.009));
+        assert_eq!(observer.downweighted, None);
+        assert_eq!(observer.recovery_limited, None);
+        wire["current_observer"]["updates"] = json!(12530);
+        wire["current_observer"]["downweighted"] = json!(157);
+        wire["current_observer"]["mismatches"] = json!(8);
+        wire["current_observer"]["fallback_limited"] = json!(5);
+        wire["current_observer"]["recovery_limited"] = json!(12);
+        let counters = parse_knob_telemetry(wire.clone())
+            .unwrap()
+            .telemetry
+            .current_observer
+            .unwrap();
+        assert_eq!(counters.updates, Some(12530));
+        assert_eq!(counters.downweighted, Some(157));
+        assert_eq!(counters.mismatches, Some(8));
+        assert_eq!(counters.fallback_limited, Some(5));
+        assert_eq!(counters.recovery_limited, Some(12));
+        wire["current_observer"]["recovery_limited"] = json!(-1);
+        assert!(parse_knob_telemetry(wire.clone()).is_err());
+        wire["current_observer"]["recovery_limited"] = json!(0);
+        wire["current_observer"]["fallback_limited"] = json!(-1);
+        assert!(parse_knob_telemetry(wire.clone()).is_err());
+        wire["current_observer"]["fallback_limited"] = json!(0);
+        wire["current_observer"]["valid"] = json!(false);
         assert!(parse_knob_telemetry(wire).is_err());
     }
 
@@ -65,13 +230,29 @@ mod tests {
         wire["calibration_report"]["mechanical_range_limit"] = json!(0.0035);
         let sample = parse_knob_telemetry(wire.clone()).unwrap().telemetry;
         assert_eq!(sample.fault_from, Some(KnobRunState::Align));
-        assert_eq!(sample.fault_motion.unwrap().velocity_fast, -1.1);
+        let motion = sample.fault_motion.unwrap();
+        assert_eq!(motion.velocity_fast, -1.1);
+        assert_eq!(motion.recent_speed, None);
+        wire["fault_motion"]["recent_speed"] = json!(28.75);
+        wire["fault_motion"]["reversal_speed"] = json!(21.5);
+        wire["fault_motion"]["target"] = json!(-0.2);
+        let motion = parse_knob_telemetry(wire.clone())
+            .unwrap()
+            .telemetry
+            .fault_motion
+            .unwrap();
+        assert_eq!(motion.recent_speed, Some(28.75));
+        assert_eq!(motion.reversal_speed, Some(21.5));
+        assert_eq!(motion.target, Some(-0.2));
         let report = sample.calibration_report.unwrap();
         assert_eq!(report.mechanical_range, Some(0.012));
         assert_eq!(report.mechanical_range_limit, Some(0.0035));
 
         for (path, value) in [
             ("/fault_from", json!("fault")),
+            ("/fault_motion/recent_speed", json!(-1)),
+            ("/fault_motion/reversal_speed", json!("3")),
+            ("/fault_motion/target", json!(6)),
             ("/state", json!("active")),
             ("/calibration_report/mechanical_range", json!(-0.01)),
             ("/calibration_report/mechanical_range_limit", json!(0)),

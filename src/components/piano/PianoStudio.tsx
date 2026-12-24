@@ -41,6 +41,7 @@ import {
 } from "lucide-react";
 import { LiquidGlass } from "../LiquidGlass";
 import { getStoredItem, registerStorageValidator, setStoredItem } from "../../lib/user-storage";
+import "./PianoStudio.css";
 
 type PianoPage = "overview" | "composer" | "keymap" | "library" | "firmware";
 

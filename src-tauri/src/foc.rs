@@ -204,6 +204,10 @@ pub struct MotorHost {
 }
 
 impl MotorHost {
+    pub(crate) fn is_connected(&self) -> Reply<bool> {
+        Ok(self.slot.lock().map_err(|_| "电机会话锁已损坏")?.is_some())
+    }
+
     fn connect(&self, link: Link) -> Reply<Snapshot> {
         let mut slot = self.slot.lock().unwrap();
         if slot.is_some() {
@@ -417,6 +421,8 @@ pub async fn foc_connect(app: AppHandle, link: Link) -> Reply<Snapshot> {
         let lifecycle = app.state::<ProductSessionLifecycle>();
         let _guard = lifecycle.0.lock().unwrap();
         desktop::ensure_foreground(&app)?;
+        app.state::<crate::firmware::FirmwareState>()
+            .ensure_idle()?;
         app.state::<MotorHost>().connect(link)
     })
     .await
@@ -429,7 +435,9 @@ pub async fn foc_listen(app: AppHandle, link: Link) -> Reply<Discovery> {
         let lifecycle = app.state::<ProductSessionLifecycle>();
         let _guard = lifecycle.0.lock().unwrap();
         desktop::ensure_foreground(&app)?;
-        if app.state::<MotorHost>().slot.lock().unwrap().is_some() {
+        app.state::<crate::firmware::FirmwareState>()
+            .ensure_idle()?;
+        if app.state::<MotorHost>().is_connected()? {
             return Err("请先断开当前会话再监听".into());
         }
         tauri::async_runtime::block_on(link.listen()).map_err(|error| format!("{error:#}"))

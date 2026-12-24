@@ -14,6 +14,7 @@ import {
 } from "../../lib/gamebox-firmware";
 import type { SerialPortOption } from "../../types";
 import { isTauriRuntime } from "../../lib/device";
+import { ConfirmDialog } from "../ConfirmDialog";
 import { FirmwarePage } from "../pages/FirmwarePage";
 import { LiquidGlass } from "../LiquidGlass";
 import "./GameBoxStudio.css";
@@ -122,6 +123,7 @@ export function GameBoxStudio({ onBack }: { onBack: () => void }) {
   const [fileBusy, setFileBusy] = useState(false);
   const [fileError, setFileError] = useState<string | null>(null);
   const [gameFilter, setGameFilter] = useState<"全部" | "游戏" | "工具">("全部");
+  const [confirmLeave, setConfirmLeave] = useState(false);
   const mounted = useRef(false);
   const busyRef = useRef(true);
   const firmwareBusyRef = useRef(false);
@@ -284,7 +286,7 @@ export function GameBoxStudio({ onBack }: { onBack: () => void }) {
   return (
     <div className="gb-studio">
       <LiquidGlass as="aside" className="gb-sidebar">
-        <button className="gb-back" type="button" disabled={busy || firmwareBusy || !startupReady} onClick={() => void connectionAction("back")}><ArrowLeft size={16} />返回产品库</button>
+        <button className="gb-back" type="button" disabled={busy || firmwareBusy || !startupReady} onClick={() => { if (connected) setConfirmLeave(true); else void connectionAction("back"); }}><ArrowLeft size={16} />返回产品库</button>
         <div className="gb-brand"><span className="gb-brand__icon"><Gamepad2 size={27} /></span><div><strong>GameBox</strong><span>掌上游戏机工作台</span></div></div>
         <span className="gb-nav-label">工作空间</span>
         <nav className="gb-nav" aria-label="游戏机工作空间">
@@ -349,6 +351,15 @@ export function GameBoxStudio({ onBack }: { onBack: () => void }) {
           <footer className="gb-page-footer"><span>STM GAMEBOX</span><span>从一枚按键开始。</span></footer>
         </div>
       </main>
+      <ConfirmDialog
+        open={confirmLeave}
+        title={snapshot.mode === "demo" ? "退出演示并返回产品库？" : "断开 GameBox 连接并返回产品库？"}
+        description={snapshot.mode === "demo" ? "将停止当前演示事件流并返回产品库。" : "将释放当前串口连接并返回产品库，未导出的串口日志不会保留。"}
+        confirmLabel={snapshot.mode === "demo" ? "退出并返回" : "断开并返回"}
+        busy={busy}
+        onCancel={() => setConfirmLeave(false)}
+        onConfirm={() => { setConfirmLeave(false); void connectionAction("back"); }}
+      />
     </div>
   );
 }

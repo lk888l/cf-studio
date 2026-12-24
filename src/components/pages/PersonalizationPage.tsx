@@ -1,4 +1,4 @@
-import { Check, Folder, LayoutDashboard, Monitor, Palette, RotateCcw, Sparkles, WandSparkles } from "lucide-react";
+import { Check, Folder, LayoutDashboard, Monitor, Moon, Palette, RotateCcw, Sparkles, Sun, WandSparkles } from "lucide-react";
 import { useRef, useState } from "react";
 
 import { isTauriRuntime } from "../../lib/device";
@@ -72,7 +72,25 @@ export function PersonalizationPage({ settings, persisted, onChange }: Personali
         </LiquidGlass>
 
         <LiquidGlass as="section" variant="panel" className="settings-card glass-card">
-          <div className="settings-card__head"><span className="settings-icon"><Palette size={21} /></span><div><small>APPEARANCE</small><h2>主题强调色</h2></div></div>
+          <div className="settings-card__head"><span className="settings-icon"><Palette size={21} /></span><div><small>APPEARANCE</small><h2>主题与强调色</h2></div></div>
+          <div className="theme-mode-row">
+            {([
+              ["light", "浅色", Sun],
+              ["dark", "深色", Moon],
+              ["system", "跟随系统", Monitor],
+            ] as const).map(([mode, label, Icon]) => (
+              <button
+                key={mode}
+                type="button"
+                aria-pressed={settings.themeMode === mode}
+                className={settings.themeMode === mode ? "is-active" : ""}
+                onClick={() => update("themeMode", mode)}
+              >
+                <Icon size={16} />
+                <strong>{label}</strong>
+              </button>
+            ))}
+          </div>
           <div className="accent-options">
             {accents.map((accent) => (
               <button key={accent.id} className={settings.accent === accent.id ? "is-active" : ""} type="button" onClick={() => update("accent", accent.id)}>

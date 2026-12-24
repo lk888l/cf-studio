@@ -20,6 +20,7 @@ fn wl1_stlink_performance_and_preservation() {
     let config = ProbeConfig {
         probe_id,
         chip: Chip::Stm32f411ceu.into(),
+        stlink_only: false,
         speed_khz: std::env::var("WL1_STLINK_SPEED")
             .unwrap_or_else(|_| "1000".into())
             .parse()
@@ -196,6 +197,7 @@ fn sticks3_network_no_target_identification() {
         let config = ProbeConfig {
             probe_id: device.probe_id(),
             chip: TargetSelection::AUTO,
+            stlink_only: false,
             speed_khz: 100,
             connect_under_reset: false,
             expected_target: None,
@@ -235,6 +237,7 @@ fn sticks3_g431_read_and_verify() {
     let config = ProbeConfig {
         probe_id,
         chip: Chip::Stm32g431cbu6.into(),
+        stlink_only: false,
         speed_khz: std::env::var("WL1_SWD_SPEED")
             .unwrap_or_else(|_| "100".into())
             .parse()
@@ -295,14 +298,25 @@ fn sticks3_g431_read_and_verify() {
 #[test]
 #[ignore = "Requires a connected supported STM32, exact WL1_SWD_PROBE and an independent WL1_SWD_BASELINE backup"]
 fn sticks3_automatic_capacity_read_and_verify() {
+    automatic_capacity_read_and_verify(false);
+}
+
+#[test]
+#[ignore = "Requires ST-Link + supported STM32, exact WL1_SWD_PROBE and WL1_SWD_BASELINE backup"]
+fn programmer_stlink_automatic_capacity_read_and_verify() {
+    automatic_capacity_read_and_verify(true);
+}
+
+fn automatic_capacity_read_and_verify(stlink_only: bool) {
     let probe_id = std::env::var("WL1_SWD_PROBE").expect("set the exact probe identity");
-    assert!(probe_id.starts_with("303a:4004:"));
+    assert!(probe_id.starts_with(if stlink_only { "0483:" } else { "303a:4004:" }));
     let baseline =
         std::fs::read(std::env::var("WL1_SWD_BASELINE").expect("set independent backup path"))
             .unwrap();
     let config = ProbeConfig {
         probe_id,
         chip: TargetSelection::AUTO,
+        stlink_only,
         speed_khz: std::env::var("WL1_SWD_SPEED")
             .unwrap_or_else(|_| "100".into())
             .parse()
@@ -364,6 +378,7 @@ fn sticks3_f103_auto_identify() {
     let config = ProbeConfig {
         probe_id,
         chip: TargetSelection::AUTO,
+        stlink_only: false,
         speed_khz: 100,
         connect_under_reset: false,
         expected_target: None,

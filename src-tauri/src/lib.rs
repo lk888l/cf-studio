@@ -21,6 +21,7 @@ mod nfc;
 mod nfc_diff;
 mod pc_monitor;
 mod pn532;
+mod programmer;
 mod protocol;
 mod state;
 mod sticks3;
@@ -57,6 +58,10 @@ fn refuse_linux_root_execution() {
 pub fn run() {
     #[cfg(target_os = "linux")]
     refuse_linux_root_execution();
+    let context = tauri::generate_context!();
+    if context.config().identifier == programmer::APP_ID {
+        return programmer::run(context);
+    }
     let specta_builder = bindings::builder();
     let mut builder = tauri::Builder::default();
     if !desktop::is_ui_worker() {
@@ -77,6 +82,7 @@ pub fn run() {
         .manage(gamebox::GameBoxState::default())
         .manage(deskpet::PetState::default())
         .manage(knob::KnobState::default())
+        .manage(knob::BraceletWindowState::default())
         .manage(foc::MotorHost::default())
         .manage(pc_monitor::PcMonitorState::default())
         .manage(nfc::NfcState::default())
@@ -86,7 +92,7 @@ pub fn run() {
         .manage(firmware::FirmwareState::default())
         .setup(desktop::setup)
         .invoke_handler(specta_builder.invoke_handler())
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("WL1 Studio 初始化失败")
         .run(|app, event| {
             if let tauri::RunEvent::ExitRequested { api, .. } = &event {

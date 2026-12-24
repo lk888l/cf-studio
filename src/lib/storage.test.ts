@@ -8,10 +8,20 @@ describe("本地配置清洗", () => {
   it("损坏的个性化字段回退到默认值", () => {
     expect(sanitizePersonalization({
       accent: "unknown",
+      themeMode: "sepia",
       robotName: {},
       ledColor: "red",
       reducedMotion: "yes",
-    })).toEqual(defaultPersonalization);
+      recentProducts: ["wl1", "invalid", "wl1", "motor", "knob", "pet", "nfc"],
+    })).toEqual({
+      ...defaultPersonalization,
+      recentProducts: ["wl1", "motor", "knob", "pet"],
+    });
+  });
+
+  it("保留合法的主题外观配置", () => {
+    expect(sanitizePersonalization({ themeMode: "dark" }).themeMode).toBe("dark");
+    expect(sanitizePersonalization({ themeMode: "system" }).themeMode).toBe("system");
   });
 
   it("档案只保留已知范围内的有限参数", () => {

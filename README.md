@@ -23,6 +23,12 @@
 
 WL1 现支持 **ZX-D30 单模 BLE 扫描连接与遥控**。选择蓝牙设备、允许本次连接写入后，在独立“实时遥控”页选择腿高并启用，使用 W/A/S/D、方向键或屏幕按钮按住移动；松手归零，空格 / Esc 停止，失焦后需重新启用。蓝牙采用 10 Hz 更新和 20 字节分包；连接与写入成功不等于设备确认执行。接线、固件要求、9600 baud 带宽限制与平台配置见[蓝牙遥控指南](docs/bluetooth-control.md)。
 
+## 独立单片机烧录器
+
+直接运行 **MCU Programmer**，或从产品库打开 **单片机烧录器**，通过 USB ST-Link / SWD 自动识别 STM32。支持选择 BIN、Intel HEX、ELF 或 AXF，查看写入地址，烧录后回读校验，也可以单独校验、复位、读取及导出 BIN 备份。支持的系列和容量可在应用内查看。
+
+运行 `npm run dev:programmer` 开发独立应用，运行 `npm run build:programmer` 构建。Windows 默认生成 `src-tauri/target/programmer/release/mcu-programmer.exe`。通用模式可操作整个主 Flash，包括引导程序和参数区。需要保留 GameBox 设置时请使用游戏机专用工作台。详见[单片机烧录器指南](docs/programmer.md)。
+
 ## WL1 固件烧录与 Flash 管理
 
 轮腿工作台的 **固件与 Flash** 页面内置 probe-rs，通过 ST-Link / SWD 操作固定型号 **STM32F411CEU / 512 KiB**，不再提供其他芯片选项。支持本地 BIN、HEX、ELF/AXF 烧录、回读校验与复位；整片主 Flash 擦除和完整读取是两个独立操作。读取结果支持地址跳转、十六进制/ASCII 查看和 BIN 导出，操作前核对实际芯片 ID、容量和固件范围。
@@ -101,7 +107,7 @@ USB 和无线探针共用设备选择框、SWD/JTAG 协议选择及原有 Flash 
 
 共享工作区提供芯片识别、完整 Flash 读取、十六进制 / ASCII 浏览、地址跳转、BIN 备份、
 BIN / HEX / ELF / AXF 烧录、独立校验、整片主 Flash 擦除和复位。
-按实际器件 ID 与容量自动匹配 STM32F1 中容量、STM32F411、STM32G431；
+与单片机烧录器共用 [STM32 自动识别表](docs/programmer.md#支持的目标)，按内核、器件 ID 和实测容量选择算法。
 JTAG 还要求目标芯片支持该协议。读取、文件范围检查和擦除均使用实测容量。
 USB / SWD 已用 G431 完成实机读取、擦除、空白检查和原程序恢复，并以 OpenOCD 独立回读确认一致。
 Wi-Fi 已用 `172.18.7.163` 验证 SWD/JTAG 初始化和未接目标板时的识别失败与会话释放；

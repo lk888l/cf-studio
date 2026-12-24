@@ -1,20 +1,23 @@
 import {
+  ArrowDown,
   Braces,
-  Check,
   CircleStop,
   Clipboard,
   Eraser,
+  Pause,
+  Play,
   RadioTower,
   Search,
   Send,
   TerminalSquare,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 
-import { commandByteLength, isReadOnlyFirmwareCommand, validateFirmwareCommand } from "../../lib/protocol";
 import { isRemoteConnection } from "../../lib/connection";
+import { commandByteLength, isReadOnlyFirmwareCommand, validateFirmwareCommand } from "../../lib/protocol";
 import type { ConnectionSnapshot, ConsoleDirection, ConsoleEntry } from "../../types";
 import { LiquidGlass } from "../LiquidGlass";
+import { toast } from "../ToastHost";
 
 type ConsoleFilter = "all" | ConsoleDirection;
 
@@ -50,8 +53,10 @@ export function DiagnosticsPage({
   const [filter, setFilter] = useState<ConsoleFilter>("all");
   const [query, setQuery] = useState("");
   const [command, setCommand] = useState("");
+  const [history, setHistory] = useState<string[]>([]);
+  const [historyIndex, setHistoryIndex] = useState<number | null>(null);
+  const [autoScroll, setAutoScroll] = useState(true);
   const [busy, setBusy] = useState(false);
-  const [notice, setNotice] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const connected = connection.mode !== "disconnected";
   const remote = isRemoteConnection(connection);
@@ -63,45 +68,87 @@ export function DiagnosticsPage({
   }), [entries, filter, query]);
 
   useEffect(() => {
+    if (!autoScroll) return;
     const element = scrollRef.current;
     void visibleEntries.length;
     if (element) element.scrollTop = element.scrollHeight;
-  }, [visibleEntries.length]);
+  }, [autoScroll, visibleEntries.length]);
+
+  const handleConsoleScroll = (): void => {
+    const element = scrollRef.current;
+    if (!element) return;
+    const atBottom = element.scrollHeight - element.scrollTop - element.clientHeight <= 24;
+    if (!atBottom && autoScroll) setAutoScroll(false);
+    else if (atBottom && !autoScroll) setAutoScroll(true);
+  };
+
+  const scrollToBottom = (): void => {
+    setAutoScroll(true);
+    const element = scrollRef.current;
+    if (element) element.scrollTop = element.scrollHeight;
+  };
 
   const send = async (value = command): Promise<void> => {
     if (!connected || busy) return;
     if (!writesUnlocked && !isReadOnlyFirmwareCommand(value)) {
-      setNotice("只读连接仅允许查询 uid、autoleg status 和 rollbias。");
+      toast.warning("只读连接仅允许查询 uid、autoleg status 和 rollbias。");
       return;
     }
     const error = validateFirmwareCommand(value, connection.connectionTarget ?? "robot");
     if (error) {
-      setNotice(error);
+      toast.error(error);
       return;
     }
+    const trimmed = value.trim();
     setBusy(true);
-    setNotice(null);
     try {
-      await onSend(value.trim());
+      await onSend(trimmed);
+      setHistory((prev) => (prev[prev.length - 1] === trimmed ? prev : [...prev.slice(-39), trimmed]));
+      setHistoryIndex(null);
       setCommand("");
-      if (value.trim() === "save") setNotice(connection.mode === "mock" ? "已收到 Mock 保存回执；未写入真实设备。" : "已收到固件保存确认；写入或未变化的结果详见 RX 回执。");
-      else if (remote) setNotice("已写入遥控器串口；小车是否收到或执行需现场确认。");
+      if (trimmed === "save") {
+        toast.success(connection.mode === "mock"
+          ? "已收到 Mock 保存回执；未写入真实设备。"
+          : "已收到固件保存确认；写入或未变化的结果详见 RX 回执。");
+      } else if (remote) {
+        toast.info("已写入遥控器串口；小车是否收到或执行需现场确认。");
+      }
     } catch (reason) {
-      setNotice(reason instanceof Error ? reason.message : String(reason));
+      toast.error(reason instanceof Error ? reason.message : String(reason));
     } finally {
       setBusy(false);
+    }
+  };
+
+  const handleComposerKeyDown = (event: KeyboardEvent<HTMLInputElement>): void => {
+    if (!history.length) return;
+    if (event.key === "ArrowUp") {
+      event.preventDefault();
+      const nextIndex = historyIndex === null ? history.length - 1 : Math.max(0, historyIndex - 1);
+      setHistoryIndex(nextIndex);
+      setCommand(history[nextIndex] ?? "");
+    } else if (event.key === "ArrowDown") {
+      if (historyIndex === null) return;
+      event.preventDefault();
+      if (historyIndex >= history.length - 1) {
+        setHistoryIndex(null);
+        setCommand("");
+      } else {
+        const nextIndex = historyIndex + 1;
+        setHistoryIndex(nextIndex);
+        setCommand(history[nextIndex] ?? "");
+      }
     }
   };
 
   const toggleTelemetry = async (): Promise<void> => {
     if (!connected || remote || busy) return;
     setBusy(true);
-    setNotice(null);
     try {
       await onTelemetryChange(!telemetryEnabled);
-      setNotice(`已请求${telemetryEnabled ? "停止" : "开启"} IMU + RPM 遥测；Legacy 固件不返回 ACK。`);
+      toast.info(`已请求${telemetryEnabled ? "停止" : "开启"} IMU + RPM 遥测；Legacy 固件不返回 ACK。`);
     } catch (reason) {
-      setNotice(reason instanceof Error ? reason.message : String(reason));
+      toast.error(reason instanceof Error ? reason.message : String(reason));
     } finally {
       setBusy(false);
     }
@@ -111,9 +158,9 @@ export function DiagnosticsPage({
     const text = visibleEntries.map((entry) => `${new Date(entry.timestamp).toISOString()} ${directionLabel[entry.direction]} ${entry.text}`).join("\n");
     try {
       await navigator.clipboard.writeText(text);
-      setNotice("当前筛选结果已复制到剪贴板。");
+      toast.success("当前筛选结果已复制到剪贴板。");
     } catch {
-      setNotice("复制失败，请检查剪贴板权限后重试。");
+      toast.error("复制失败，请检查剪贴板权限后重试。");
     }
   };
 
@@ -134,19 +181,35 @@ export function DiagnosticsPage({
               {(["all", "rx", "tx", "system"] as const).map((item) => <button key={item} type="button" className={filter === item ? "is-active" : ""} onClick={() => setFilter(item)}>{item === "all" ? "全部" : directionLabel[item]}</button>)}
             </div>
             <div className="console-search"><Search size={15} aria-hidden="true" /><input aria-label="过滤日志" value={query} placeholder="过滤日志" onChange={(event) => setQuery(event.target.value)} /></div>
-            <button className="icon-button" type="button" aria-label="复制日志" onClick={() => void copyConsole()}><Clipboard size={17} /></button>
-            <button className="icon-button" type="button" aria-label="清空日志" onClick={onClear}><Eraser size={17} /></button>
+            <button
+              className="icon-button"
+              type="button"
+              aria-label={autoScroll ? "暂停自动滚动" : "恢复自动滚动"}
+              title={autoScroll ? "暂停自动滚动" : "恢复自动滚动"}
+              onClick={() => { if (autoScroll) setAutoScroll(false); else scrollToBottom(); }}
+            >
+              {autoScroll ? <Pause size={16} /> : <Play size={16} />}
+            </button>
+            <button className="icon-button" type="button" aria-label="复制日志" title="复制日志" onClick={() => void copyConsole()}><Clipboard size={17} /></button>
+            <button className="icon-button" type="button" aria-label="清空日志" title="清空日志" onClick={onClear}><Eraser size={17} /></button>
           </header>
 
-          <div className="console-window" ref={scrollRef} role="log" aria-live="polite">
-            {visibleEntries.map((entry) => (
-              <div className={`console-line is-${entry.direction}`} key={entry.id}><time>{new Date(entry.timestamp).toLocaleTimeString("zh-CN", { hour12: false })}</time><b>{directionLabel[entry.direction]}</b><code>{entry.text}</code></div>
-            ))}
-            {visibleEntries.length === 0 && <div className="console-empty"><Braces size={27} /><strong>这里还很安静</strong><span>连接 Mock 或真实串口后，事件会显示在这里。</span></div>}
+          <div className="console-stage">
+            <div className="console-window" ref={scrollRef} role="log" aria-live="polite" onScroll={handleConsoleScroll}>
+              {visibleEntries.map((entry) => (
+                <div className={`console-line is-${entry.direction}`} key={entry.id}><time>{new Date(entry.timestamp).toLocaleTimeString("zh-CN", { hour12: false })}</time><b>{directionLabel[entry.direction]}</b><code>{entry.text}</code></div>
+              ))}
+              {visibleEntries.length === 0 && <div className="console-empty"><Braces size={27} /><strong>这里还很安静</strong><span>连接 Mock 或真实串口后，事件会显示在这里。</span></div>}
+            </div>
+            {!autoScroll && visibleEntries.length > 0 && (
+              <button type="button" className="console-jump-bottom" onClick={scrollToBottom}>
+                <ArrowDown size={14} />回到底部
+              </button>
+            )}
           </div>
 
           <form className="command-composer" onSubmit={(event) => { event.preventDefault(); void send(); }}>
-            <span>&gt;</span><input aria-label="固件命令" value={command} autoComplete="off" spellCheck={false} placeholder={!connected ? "请先连接设备" : writesUnlocked ? remote ? "例如 autoleg off（不含换行）" : "输入单条固件命令，例如 uid" : remote ? "只读遥控器链路无法查询小车" : "只读连接可查询 uid、autoleg status 或 rollbias"} disabled={!connected || busy} onChange={(event) => setCommand(event.target.value)} />
+            <span>&gt;</span><input aria-label="固件命令" value={command} autoComplete="off" spellCheck={false} placeholder={!connected ? "请先连接设备" : writesUnlocked ? remote ? "例如 autoleg off（↑/↓ 查看历史）" : "输入单条固件命令，例如 uid（↑/↓ 查看历史）" : remote ? "只读遥控器链路无法查询小车" : "只读连接可查询 uid、autoleg status 或 rollbias"} disabled={!connected || busy} onChange={(event) => { setCommand(event.target.value); setHistoryIndex(null); }} onKeyDown={handleComposerKeyDown} />
             <small className={validation ? "is-error" : ""}>{commandByteLength(command)}/{remote ? 31 : 32}</small>
             <button className="primary-button" type="submit" disabled={!connected || !commandAllowed || busy || !command.trim() || Boolean(validation)}><Send size={16} />发送</button>
           </form>
@@ -172,7 +235,6 @@ export function DiagnosticsPage({
           </LiquidGlass>
         </aside>
       </div>
-      {notice && <LiquidGlass as="div" className="toast-notice"><Check size={16} />{notice}</LiquidGlass>}
     </div>
   );
 }

@@ -14,6 +14,7 @@ pub enum KnobOp {
     Status,
     Configure,
     Calibrate,
+    CalibrateCogging,
     Enable,
     Disable,
     Clear,
@@ -27,6 +28,7 @@ pub enum KnobOp {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "snake_case")]
 pub enum KnobSimpleOp {
+    CalibrateCogging,
     Enable,
     Disable,
     Clear,
@@ -40,6 +42,7 @@ pub enum KnobSimpleOp {
 impl KnobSimpleOp {
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::CalibrateCogging => "calibrate_cogging",
             Self::Enable => "enable",
             Self::Disable => "disable",
             Self::Clear => "clear",
@@ -55,6 +58,7 @@ impl KnobSimpleOp {
 impl From<KnobSimpleOp> for KnobOp {
     fn from(op: KnobSimpleOp) -> Self {
         match op {
+            KnobSimpleOp::CalibrateCogging => Self::CalibrateCogging,
             KnobSimpleOp::Enable => Self::Enable,
             KnobSimpleOp::Disable => Self::Disable,
             KnobSimpleOp::Clear => Self::Clear,
@@ -85,6 +89,48 @@ pub enum KnobTransportKind {
     UsbSerialJtag,
     UsbOtgCdc,
     Uart0,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+pub struct KnobCoggingConfig {
+    pub enabled: bool,
+    pub static_enabled: bool,
+    pub mode_mask: u32,
+    #[specta(type = specta_typescript::Number)]
+    pub gain: f64,
+    #[specta(type = specta_typescript::Number)]
+    pub current_limit: f64,
+}
+
+/// The accepted table survives a rejected or cancelled calibration attempt.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+pub struct KnobCoggingTelemetry {
+    pub valid: bool,
+    pub active: bool,
+    pub points: u16,
+    #[specta(type = specta_typescript::Number)]
+    pub current: f64,
+    #[specta(type = specta_typescript::Number)]
+    pub peak: f64,
+    #[specta(type = [specta_typescript::Number; 2])]
+    pub speed_rms_off: [f64; 2],
+    #[specta(type = [specta_typescript::Number; 2])]
+    pub speed_rms_on: [f64; 2],
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+pub struct KnobCoggingReport {
+    pub stage: String,
+    pub error: String,
+    pub busy: bool,
+    pub passed: bool,
+    pub cancelled: bool,
+    pub pass: u16,
+    pub passes: u16,
+    #[specta(type = specta_typescript::Number)]
+    pub progress: f64,
+    #[specta(type = specta_typescript::Number)]
+    pub elapsed_s: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
@@ -170,6 +216,8 @@ pub struct KnobConfig {
     pub max_position: i32,
     pub mode: i32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cogging: Option<KnobCoggingConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frictionless: Option<KnobFrictionlessConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reference_modes: Option<KnobReferenceModes>,
@@ -195,6 +243,7 @@ impl Default for KnobConfig {
             min_position: 0,
             max_position: 11,
             mode: 1,
+            cogging: None,
             frictionless: None,
             reference_modes: None,
             extra: BTreeMap::new(),
@@ -304,6 +353,30 @@ pub struct KnobCalibrationReport {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+pub struct KnobCurrentObserver {
+    pub mode: String,
+    pub valid: bool,
+    pub used: bool,
+    #[specta(type = specta_typescript::Number)]
+    pub id: f64,
+    #[specta(type = specta_typescript::Number)]
+    pub iq: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub common_a: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updates: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub downweighted: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mismatches: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_limited: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery_limited: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 pub struct KnobDetentLimits {
     #[specta(type = specta_typescript::Number)]
     pub speed: f64,
@@ -313,6 +386,12 @@ pub struct KnobDetentLimits {
     pub strength_limit: f64,
     #[specta(type = specta_typescript::Number)]
     pub damping_floor: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub spring_limit: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub reversal_speed: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
@@ -323,6 +402,15 @@ pub struct KnobFaultMotion {
     pub velocity: f64,
     #[specta(type = specta_typescript::Number)]
     pub velocity_fast: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub recent_speed: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub reversal_speed: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub target: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
@@ -392,6 +480,8 @@ pub struct KnobTelemetry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detent_limits: Option<KnobDetentLimits>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_observer: Option<KnobCurrentObserver>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pwm_profile: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode_count: Option<u16>,
@@ -412,6 +502,10 @@ pub struct KnobTelemetry {
     pub live_haptics_config: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usb_wheel: Option<KnobUsbWheel>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cogging: Option<KnobCoggingTelemetry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cogging_report: Option<KnobCoggingReport>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frictionless: Option<KnobFrictionlessTelemetry>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -473,6 +567,12 @@ pub struct KnobTelemetry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(type = Option<specta_typescript::Number>)]
     pub bus_voltage_age_us: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bus_voltage_comparisons: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bus_voltage_raw_steps: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bus_voltage_filtered_steps: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bus_voltage_raw: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -709,6 +809,14 @@ pub struct KnobTelemetry {
     pub sense_volts: Vec<f64>,
     #[specta(type = Vec<specta_typescript::Number>)]
     pub offsets: Vec<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<Vec<specta_typescript::Number>>)]
+    pub offset_noise_a: Option<Vec<f64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<Vec<specta_typescript::Number>>)]
+    pub offset_drift_a: Option<Vec<f64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endstop_released_turns: Option<u32>,
     #[specta(type = Vec<specta_typescript::Number>)]
     pub duty: Vec<f64>,
     pub config: KnobConfig,

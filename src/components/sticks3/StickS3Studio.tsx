@@ -9,6 +9,7 @@ import { NetworkProbe, preferredNetworkHost } from "./NetworkProbe";
 import type { DapProtocol, NetworkProbe as ProbeInfo } from "../../lib/sticks3-network";
 import { networkProbeOption } from "../../lib/firmware";
 import { getStoredItem, registerStorageValidator, setStoredItem } from "../../lib/user-storage";
+import { ConfirmDialog } from "../ConfirmDialog";
 import { FirmwarePage } from "../pages/FirmwarePage";
 import { LiquidGlass } from "../LiquidGlass";
 import "./StickS3Studio.css";
@@ -37,6 +38,7 @@ export function StickS3Studio({ onBack }: { onBack: () => void }) {
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [confirmLeave, setConfirmLeave] = useState(false);
   const operation = useRef(0);
   const active = useRef(false);
 
@@ -114,7 +116,7 @@ export function StickS3Studio({ onBack }: { onBack: () => void }) {
 
   return <div className="s3-studio">
     <LiquidGlass as="aside" className="s3-sidebar">
-      <button type="button" className="s3-back" onClick={() => { void disconnect(true); }} disabled={firmwareBusy || busy === "正在释放 USB 连接"}><ArrowLeft size={16} />返回产品库</button>
+      <button type="button" className="s3-back" onClick={() => { if (snapshot.connected) setConfirmLeave(true); else void disconnect(true); }} disabled={firmwareBusy || busy === "正在释放 USB 连接"}><ArrowLeft size={16} />返回产品库</button>
       <div className="s3-brand"><span><Cpu size={25} /></span><div><strong>StickS3</strong><small>多功能设备工作台</small></div></div>
       <nav aria-label="S3 功能导航">
         <button type="button" disabled={firmwareBusy || Boolean(busy)} className={page === "radio" ? "is-active" : ""} aria-current={page === "radio" ? "page" : undefined} onClick={() => setPage("radio")}><Radio size={19} /><span>USB 配网与蓝牙<small>首次配置 Wi-Fi · 无线连接</small></span></button>
@@ -154,6 +156,16 @@ export function StickS3Studio({ onBack }: { onBack: () => void }) {
         <footer className="s3-footer"><span>{page === "dap" ? "网络查找无需 USB；首次配网请连接 USB 控制台。" : "断开 USB 控制台不会关闭 Wi-Fi / BLE。"}</span><span>{firmwareBusy ? "Flash 操作进行中，请保持连接" : "StickS3 多功能工作台"}</span></footer>
       </div>
     </main>
+    <ConfirmDialog
+      open={confirmLeave}
+      title="断开 USB 控制连接并返回产品库？"
+      description="当前仍连接着 StickS3 USB 控制台，返回产品库将释放串口连接。"
+      detail="设备上已配置的 Wi-Fi 与 BLE 无线连接会继续保留。"
+      confirmLabel="断开并返回"
+      busy={busy === "正在释放 USB 连接"}
+      onCancel={() => setConfirmLeave(false)}
+      onConfirm={() => { setConfirmLeave(false); void disconnect(true); }}
+    />
   </div>;
 }
 

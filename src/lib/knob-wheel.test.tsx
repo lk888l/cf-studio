@@ -72,6 +72,8 @@ describe("Native USB wheel", () => {
     const html = render(sample);
     expect(html).toContain('aria-label="滚动速度倍率"');
     expect(html).toContain('min="0.1" max="10"');
+    expect(html).toContain("快捷倍率");
+    for (const preset of ["0.5×", "1×", "2×", "4×"]) expect(html).toContain(`>${preset}</button>`);
     expect(applyButton(html)).not.toContain('disabled=""');
     for (const text of ["设备回报倍率：0.125×", "有效传统刻度/圈：4.5", "主机已协商 120×", "累计原始 HID 单位：1440", "不是传统刻度", "不等同原生触控板", "目标软件可能仍整行滚动", "不写 NVS", "重启恢复 1×"]) expect(html).toContain(text);
     expect(html).not.toContain("设备回报倍率：2×");

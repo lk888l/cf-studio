@@ -1,0 +1,35 @@
+{
+  "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
+  "productName": "MCU Programmer",
+  "identifier": "io.github.wl1.programmer",
+  "mainBinaryName": "mcu-programmer",
+  "build": {
+    "beforeBuildCommand": "npm run build:programmer-ui",
+    "frontendDist": "../dist-programmer"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "programmer",
+        "title": "单片机烧录器",
+        "url": "programmer.html",
+        "width": 1260,
+        "height": 840,
+        "minWidth": 820,
+        "minHeight": 640,
+        "center": true
+      }
+    ]
+  },
+  "bundle": {
+    "icon": [
+      "icons/programmer/32x32.png",
+      "icons/programmer/128x128.png",
+      "icons/programmer/128x128@2x.png",
+      "icons/programmer/icon.icns",
+      "icons/programmer/icon.ico"
+    ],
+    "shortDescription": "单片机烧录器",
+    "longDescription": "通过 USB ST-Link 识别 STM32、烧录与校验固件、读取和备份主 Flash。"
+  }
+}

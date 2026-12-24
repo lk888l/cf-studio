@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="board" x1="65" y1="22" x2="435" y2="486" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#22c9b5"/>
+      <stop offset=".53" stop-color="#087e99"/>
+      <stop offset="1" stop-color="#164877"/>
+    </linearGradient>
+    <linearGradient id="chip" x1="148" y1="132" x2="385" y2="395" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#d1ffff"/>
+    </linearGradient>
+  </defs>
+  <rect x="22" y="22" width="468" height="468" rx="116" fill="url(#board)"/>
+  <g fill="none" stroke="#c4faf6" stroke-linecap="round" stroke-width="27">
+    <path d="M183 98v42m73-42v42m73-42v42m-146 232v42m73-42v42m73-42v42"/>
+    <path d="M98 183h42m-42 73h42m-42 73h42m232-146h42m-42 73h42m-42 73h42"/>
+  </g>
+  <rect x="130" y="130" width="252" height="252" rx="46" fill="url(#chip)"/>
+  <path d="M256 185v117m-60-48 60 60 60-60" fill="none" stroke="#086c90" stroke-linecap="round" stroke-linejoin="round" stroke-width="36"/>
+</svg>

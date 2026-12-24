@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import v22 from "./__fixtures__/knob-v22-status.json";
+import { knobV32Snapshot } from "./__fixtures__/knob-v32";
 import { knobEditableConfig, knobReferenceChanged, type KnobCalibrationOptions, type KnobConfig, type KnobOp, type KnobReferenceModes, type KnobTelemetry } from "./knob";
 import { KnobWorkflow, sameKnobValue, selectKnobPort, type KnobWorkflowGateway } from "./knob-workflow";
 
@@ -14,6 +15,7 @@ function normalizedV22(): KnobTelemetry {
 
 function mockWireDiff(config: KnobConfig, sample: KnobTelemetry): KnobConfig {
   const wire = knobEditableConfig(config);
+  if (wire.cogging && sameKnobValue(wire.cogging, sample.config.cogging)) delete wire.cogging;
   if (wire.frictionless && sameKnobValue(wire.frictionless, sample.config.frictionless)) delete wire.frictionless;
   if (wire.reference_modes && sample.config.reference_modes) {
     if (!knobReferenceChanged(wire, sample.config)) {
@@ -82,6 +84,120 @@ describe("SmartKnob live workflow", () => {
     workflow.editReference({ ...entry, strength: value }); workflow.commit(150);
   };
   async function active(mode = 12) { device.sample.state = "active"; device.sample.config.mode = mode; await workflow.connect("COM_TEST"); }
+
+  function withCogging() {
+    const v32 = knobV32Snapshot();
+    device.sample.config.cogging = v32.config.cogging;
+    device.sample.cogging = v32.cogging;
+    device.sample.cogging_report = v32.cogging_report;
+    device.sample.calibration.valid = true;
+    device.sample.calibration_quality = { ...device.sample.calibration_quality, verified: true };
+  }
+
+  it("coalesces cogging edits in a shared group, independent of the active mode", async () => {
+    withCogging();
+    await active(16);
+    for (const gain of [.38, .5, .8]) {
+      workflow.editCogging({ gain, enabled: true, static_enabled: true, current_limit: .04, mode_mask: 65544 });
+      workflow.commitCogging(150);
+    }
+    await vi.advanceTimersByTimeAsync(149);
+    expect(device.writes()).toHaveLength(0);
+    await tick();
+    const [first] = device.writes();
+    expect(first?.config?.cogging).toEqual({ gain: .8, enabled: true, static_enabled: true, current_limit: .04, mode_mask: 65544 });
+    expect(first?.config?.frictionless).toBeUndefined();
+    expect(first?.config?.reference_modes).toBeUndefined();
+    workflow.switchMode(3); await tick();
+    expect(device.writes().map(w => w.op)).toEqual(["configure", "configure"]);
+    expect(device.writes()[1]?.config?.cogging).toBeUndefined();
+    expect(workflow.snapshot().editor.draft.cogging?.gain).toBe(.8);
+    expect(workflow.dirty()).toBe(false);
+  });
+
+  it("keeps a newer gain edit when a previous write is still in flight", async () => {
+    withCogging(); await active(8);
+    const gate = deferred(); device.gate = gate;
+    workflow.editCogging({ gain: .8 }); workflow.commitCogging();
+    await tick();
+    workflow.editCogging({ gain: .5 }); workflow.commitCogging();
+    gate.resolve(); await tick();
+    expect(device.writes().map(w => w.config?.cogging?.gain)).toEqual([.8, .5]);
+    expect(device.sample.config.cogging?.gain).toBe(.5);
+    expect(workflow.dirty()).toBe(false);
+  });
+
+  it("flushes a pending gain before explicit idle save and never auto-saves it", async () => {
+    withCogging(); await workflow.connect("COM_TEST");
+    workflow.editCogging({ current_limit: .03, gain: .8 }); workflow.commitCogging(150);
+    await workflow.command("save"); await vi.advanceTimersByTimeAsync(200);
+    expect(device.writes().map(w => w.op)).toEqual(["configure", "save"]);
+    expect(device.writes()[0]?.config?.cogging?.gain).toBe(.8);
+    expect(device.sample.config.cogging?.enabled).toBe(false);
+  });
+
+  it("blocks invalid settings, stale firmware and enabling without a valid map", async () => {
+    await active();
+    workflow.editCogging({ gain: .9 }); workflow.commitCogging(); await tick();
+    expect(workflow.snapshot().editor.draft.cogging).toBeUndefined();
+    withCogging(); device.sample.cogging!.valid = false;
+    await workflow.poll();
+    for (const patch of [{ gain: Number.NaN }, { gain: 1.1 }, { current_limit: .101 }, { mode_mask: -1 },
+      { mode_mask: 131072 }, { mode_mask: 3.5 }, { enabled: true }]) {
+      workflow.editCogging(patch); workflow.commitCogging(); await tick();
+      expect(workflow.snapshot().error).toBeTruthy();
+      workflow.restore();
+    }
+    expect(device.writes()).toHaveLength(0);
+  });
+
+  it("detects a rejected or silently ignored gain and retains the unsent draft", async () => {
+    withCogging(); await active();
+    const original = device.request.bind(device);
+    device.request = (op, config) => original(op === "configure" ? "status" : op, config);
+    workflow.editCogging({ gain: .8 }); workflow.commitCogging(); await tick();
+    expect(workflow.snapshot().error).toContain("未确认");
+    expect(workflow.snapshot().editor.draft.cogging?.gain).toBe(.8);
+    expect(workflow.snapshot().editor.base.cogging?.gain).toBe(.5);
+  });
+
+  it("starts a separate cogging scan only when verified and idle, with no enable or save", async () => {
+    withCogging(); await active();
+    await workflow.command("calibrate_cogging");
+    device.sample.state = "idle"; device.sample.calibration_quality!.verified = false;
+    await workflow.command("calibrate_cogging");
+    expect(device.writes()).toHaveLength(0);
+    device.sample.calibration_quality!.verified = true;
+    await workflow.command("calibrate_cogging");
+    device.sample.state = "sweep"; device.sample.cogging_report!.busy = true;
+    await workflow.poll();
+    workflow.editCogging({ gain: .8 }); workflow.commitCogging();
+    await workflow.stop(); await tick();
+    expect(device.writes().map(w => w.op)).toEqual(["calibrate_cogging", "disable"]);
+    expect(workflow.snapshot().editor.draft.cogging?.gain).toBe(.5);
+  });
+
+  it("changes the position origin only on attach and acknowledged zero, together with the reply", async () => {
+    device.sample.position = 31;
+    await active();
+    const initial = workflow.snapshot().positionEpoch;
+    await workflow.poll();
+    device.rejected = "zero";
+    await workflow.command("zero");
+    expect(workflow.snapshot().positionEpoch).toBe(initial);
+    device.rejected = "";
+    device.sample.position = 0;
+    const seen: number[] = [];
+    const remove = workflow.subscribe(() => {
+      if (workflow.snapshot().status?.position === 0) seen.push(workflow.snapshot().positionEpoch);
+    });
+    await workflow.command("zero");
+    remove();
+    expect(new Set(seen)).toEqual(new Set([initial + 1]));
+    await workflow.disconnect();
+    await active();
+    expect(workflow.snapshot().positionEpoch).toBe(initial + 2);
+  });
 
   it("merges repeated adjustments, preserves editing during polling, and never restarts the motor", async () => {
     await active(); tune(21); await vi.advanceTimersByTimeAsync(80); tune(22);

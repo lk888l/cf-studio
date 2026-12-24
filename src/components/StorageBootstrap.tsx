@@ -31,7 +31,7 @@ export function StorageBootstrap({ children }: { children: ReactNode }) {
 
   if (ready) return <>{children}{status.warning && <aside className="storage-warning" role="status"><strong>配置尚未完整保存</strong><span>{status.warning}</span>{status.directory && <code>{status.directory}</code>}</aside>}</>;
   return <main className="storage-startup"><section className="storage-dialog" aria-labelledby="storage-startup-title">
-    {busy ? <LoaderCircle size={28} className="pet-spin" /> : <AlertTriangle size={28} />}
+    {busy ? <LoaderCircle size={28} className="spin" /> : <AlertTriangle size={28} />}
     <h1 id="storage-startup-title">{busy ? "正在读取本地配置" : "无法安全读取配置"}</h1>
     <p>{error || "读取已保存内容并迁移旧配置，完成后打开控制中心。"}</p>
     {status.directory && <p className="storage-directory"><Folder size={16} /><code>{status.directory}</code></p>}

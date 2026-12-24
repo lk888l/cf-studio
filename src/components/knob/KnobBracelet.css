@@ -1,0 +1,492 @@
+:root {
+  color-scheme: dark;
+  font: 14px "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  font-variant-numeric: tabular-nums;
+  background: transparent;
+  color: #f6f2e3;
+  --gold: #efd098;
+  --muted: #abcbc2;
+}
+html, body, #root {
+  width: 100%;
+  height: 100%;
+  background: transparent;
+}
+html.is-pet-mode,
+html.is-pet-mode body,
+html.is-pet-mode #root {
+  background: transparent;
+  overflow: hidden;
+}
+* { box-sizing: border-box; }
+body, h1, h2, p, dl, dd { margin: 0; }
+button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  color: #e1efe6;
+  font: inherit;
+  border-radius: 40px;
+  border: 1px solid #b0e0c733;
+  background: #9be1c410;
+  cursor: pointer;
+}
+button:hover:not(:disabled) { background: #9be1c423; border-color: #b0e0c75c; }
+button:active:not(:disabled) { background: #9be1c438; }
+button:focus-visible { outline: 2px solid var(--gold); outline-offset: 4px; }
+button:disabled { opacity: 0.6; cursor: default; }
+.bracelet {
+  --inset: clamp(12px, 5.4vw, 42px);
+  --top: clamp(42px, 10.5vh, 76px);
+  --bottom: clamp(50px, 14vh, 108px);
+  --size: min(100vw, 100vh - var(--top) - var(--bottom), 840px);
+  position: relative;
+  width: 100%;
+  height: 100vh;
+  display: grid;
+  grid-template-rows: var(--top) 1fr var(--bottom);
+  justify-items: center;
+  align-items: center;
+  overflow: hidden;
+  user-select: none;
+  background:
+    radial-gradient(ellipse at 20% 0%, var(--bg-glow-1, #27534680), transparent 64%),
+    radial-gradient(ellipse at 88% 76%, var(--bg-glow-2, #113f406e), transparent 60%),
+    linear-gradient(156deg, var(--bg-start, #102f2d), var(--bg-end, #081b1d) 78%);
+}
+.bracelet header, .bracelet footer { width: min(100% - 2 * var(--inset), 740px); }
+.bracelet header, .bracelet h1, .bracelet-controls, .bracelet-status { display: flex; align-items: center; }
+.bracelet header { justify-content: space-between; gap: 8px; }
+.bracelet h1 { gap: 8px; font-weight: 550; font-size: clamp(14px, 3.8vw, 21px); letter-spacing: 0.08em; white-space: nowrap; }
+.bracelet h1 svg { color: var(--gold); flex-shrink: 0; }
+.bracelet-controls { gap: 6px; min-width: 0; }
+.bracelet-status { font-size: 12px; color: #c4ded5; gap: 7px; white-space: nowrap; margin-right: 2px; }
+.bracelet-status::before, .bracelet-pet-dot {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: #88a59d;
+  box-shadow: 0 0 0 4px #b4fcdc0d;
+}
+.bracelet[data-state="active"] .bracelet-status::before,
+.bracelet[data-state="active"] .bracelet-pet-dot { background: #7df0c5; box-shadow: 0 0 10px #6affc282; }
+.bracelet[data-state="fault"] .bracelet-status { color: #ffb1a2; }
+.bracelet[data-state="fault"] .bracelet-status::before,
+.bracelet[data-state="fault"] .bracelet-pet-dot { background: #ff8d73; }
+.bracelet-tool {
+  min-height: 28px;
+  min-width: 28px;
+  padding: 0 9px;
+  font-size: 12px;
+  gap: 5px;
+  white-space: nowrap;
+}
+.bracelet-tool:not(.bracelet-pet-trigger):not(.bracelet-style-trigger) { padding: 0; width: 28px; height: 28px; }
+.bracelet-swatch-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  border: 1px solid #fff8df88;
+  box-shadow: inset -1px -1px 2px #00000066, inset 1px 1px 2px #ffffff55;
+}
+.bracelet-tool.is-active,
+.bracelet-pet-actions button.is-active {
+  color: var(--gold);
+  border-color: #efd09878;
+  background: #efd09822;
+}
+.bracelet-style-panel {
+  position: absolute;
+  top: calc(var(--top) - 2px);
+  right: var(--inset);
+  z-index: 10;
+  width: min(268px, calc(100vw - 2 * var(--inset)));
+  max-height: calc(100vh - var(--top) - 12px);
+  overflow-y: auto;
+  padding: 12px;
+  border-radius: 16px;
+  border: 1px solid #efd09840;
+  background: var(--panel-bg, #081b1deb);
+  backdrop-filter: blur(14px);
+  box-shadow: 0 14px 36px #00000080;
+  display: grid;
+  gap: 11px;
+}
+.bracelet-style-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.bracelet-style-head h2 {
+  font-size: 13px;
+  font-weight: 550;
+  letter-spacing: 0.06em;
+  color: #f6f2e3;
+}
+.bracelet-style-close {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border-radius: 50%;
+}
+.bracelet-style-section {
+  display: grid;
+  gap: 7px;
+}
+.bracelet-style-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--muted);
+}
+.bracelet-style-label small {
+  font-size: 11px;
+  color: #e9dec2;
+}
+.bracelet-style-label code {
+  font: 11px "Cascadia Mono", "Consolas", monospace;
+  color: var(--gold);
+}
+.bracelet-material-group {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+.bracelet-material-group button {
+  min-height: 29px;
+  padding: 0 10px;
+  border-radius: 10px;
+  font-size: 12px;
+}
+.bracelet-material-group button.is-active {
+  color: var(--gold);
+  border-color: #efd09885;
+  background: #efd09826;
+}
+.bracelet-preset-grid {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 7px;
+}
+.bracelet-preset-swatch {
+  aspect-ratio: 1;
+  width: 100%;
+  padding: 3px;
+  border-radius: 50%;
+  border-color: #f2dfb72b;
+  background: #ffffff08;
+}
+.bracelet-preset-swatch.is-selected {
+  border-color: var(--gold);
+  background: #efd09824;
+  box-shadow: 0 0 0 2px #efd0984d;
+}
+.bracelet-preset-bead {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  background: radial-gradient(circle at 32% 28%, #ffffffb5 0%, var(--swatch) 46%, #060908cc 100%);
+  box-shadow: inset 0 1px 2px #ffffff55, inset 0 -2px 4px #00000080;
+}
+.bracelet-preset-swatch.is-wood .bracelet-preset-bead {
+  background:
+    radial-gradient(circle at 30% 26%, #fff1d652 0%, transparent 44%),
+    repeating-linear-gradient(
+      -26deg,
+      #1a090242 0px,
+      #1a090242 1.5px,
+      transparent 1.5px,
+      transparent 4px,
+      #ffe5bf1c 4px,
+      #ffe5bf1c 5px
+    ),
+    radial-gradient(circle at 34% 30%, var(--swatch) 0%, var(--swatch) 54%, #0e0502d8 100%);
+  box-shadow: inset 0 -2px 4px #00000090;
+}
+.bracelet-custom-color {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.bracelet-color-picker {
+  flex: 1;
+  min-width: 0;
+  min-height: 30px;
+  padding: 0 10px 0 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  border-radius: 40px;
+  border: 1px solid #b0e0c733;
+  background: #9be1c410;
+  color: #e1efe6;
+  font-size: 12px;
+  cursor: pointer;
+}
+.bracelet-color-picker:hover {
+  background: #9be1c423;
+  border-color: #b0e0c75c;
+}
+.bracelet-color-picker:focus-within {
+  outline: 2px solid var(--gold);
+  outline-offset: 2px;
+}
+.bracelet-color-picker input[type="color"] {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.bracelet-color-picker input[type="color"]::-webkit-color-swatch-wrapper { padding: 0; }
+.bracelet-color-picker input[type="color"]::-webkit-color-swatch {
+  border: 1px solid #fff5dc88;
+  border-radius: 50%;
+}
+.bracelet-style-reset {
+  min-height: 30px;
+  padding: 0 10px;
+  font-size: 11px;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.bracelet-stage {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: var(--size);
+  aspect-ratio: 1;
+  background: radial-gradient(circle, var(--stage-core, #11393340) 34%, var(--stage-rim, #73f4c809) 52%, transparent 70%);
+}
+.bracelet-stage::before, .bracelet-stage::after { content: ""; position: absolute; pointer-events: none; }
+.bracelet-stage::before {
+  inset: 4.2%;
+  border-radius: 50%;
+  border: 1px solid #f3d79926;
+  background: radial-gradient(circle closest-side, transparent 63%, #f0dbad1a 63.4%, transparent 64%);
+}
+.bracelet-stage::after {
+  top: 3.8%;
+  width: 9px;
+  height: 9px;
+  background: var(--gold);
+  transform: translateY(-50%) rotate(45deg);
+  box-shadow: 0 0 0 4px var(--bg-start, #193934), 0 0 18px #f6c56a9c;
+}
+.bracelet canvas { position: absolute; inset: 0; display: block; width: 100%; height: 100%; }
+.bracelet[data-state="preview"] canvas { cursor: grab; touch-action: none; }
+.bracelet[data-state="preview"] canvas:active { cursor: grabbing; }
+.bracelet-counter {
+  position: relative;
+  display: grid;
+  justify-items: center;
+  gap: clamp(3px, var(--size) * 0.014, 12px);
+  pointer-events: none;
+  font-size: clamp(10px, var(--size) * 0.029, 17px);
+  color: var(--muted);
+  letter-spacing: 0.035em;
+}
+.bracelet-counter span:first-child {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--gold);
+  letter-spacing: 0.25em;
+  padding-left: 0.25em;
+}
+.bracelet-counter span:first-child::before, .bracelet-counter span:first-child::after {
+  content: "";
+  width: 1.5em;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, #efcf96a6);
+}
+.bracelet-counter span:first-child::after { transform: rotate(180deg); }
+.bracelet-counter strong {
+  font: 400 calc(var(--size) * 0.152)/1.05 "Times New Roman", serif;
+  letter-spacing: -0.035em;
+  color: #fcf5de;
+  text-shadow: 0 0 34px #fce5a833;
+}
+.bracelet-counter strong.is-long { font-size: calc(var(--size) * 0.102); }
+.bracelet-counter button {
+  margin-top: clamp(2px, var(--size) * 0.022, 18px);
+  font-size: 12px;
+  min-height: 32px;
+  padding: 0 12px;
+  pointer-events: auto;
+}
+.bracelet footer {
+  align-self: stretch;
+  display: grid;
+  align-items: center;
+  position: relative;
+  background: linear-gradient(90deg, transparent, #e9d3a54a, transparent) top / 100% 1px no-repeat;
+}
+.bracelet-try, .bracelet dl { display: flex; justify-content: space-between; align-items: center; text-align: center; }
+.bracelet-try { padding: 0 5%; }
+.bracelet-try button { width: 42px; height: 42px; flex-shrink: 0; }
+.bracelet-try strong { font-weight: 500; font-size: 15px; }
+.bracelet-try p, .bracelet dt, .bracelet small { font-size: 12px; color: var(--muted); }
+.bracelet-try p, .bracelet dd { margin-top: 4px; }
+.bracelet dl > div { flex: 1; min-width: 0; }
+.bracelet dl > div + div { border-left: 1px solid #b5d6c61f; }
+.bracelet dd { font-size: clamp(13px, 3.8vw, 22px); }
+
+/* Desktop pet mode: strip all chrome and background, leaving only the bracelet floating. */
+.bracelet.is-pet {
+  --pet-size: min(100vw, 100vh);
+  grid-template-rows: 1fr;
+  place-items: center;
+  background: transparent;
+}
+.bracelet.is-pet .bracelet-stage {
+  width: var(--pet-size);
+  height: var(--pet-size);
+  background: none;
+}
+.bracelet.is-pet .bracelet-stage::before,
+.bracelet.is-pet .bracelet-stage::after { display: none; }
+.bracelet.is-pet:not([data-state="preview"]) canvas { cursor: grab; }
+.bracelet.is-pet:not([data-state="preview"]) canvas:active { cursor: grabbing; }
+.bracelet-pet-hud {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  justify-items: center;
+  gap: clamp(4px, var(--pet-size) * 0.025, 10px);
+  max-width: 62%;
+  padding: clamp(6px, var(--pet-size) * 0.032, 12px) clamp(8px, var(--pet-size) * 0.04, 14px);
+  border-radius: 20px;
+  border: 1px solid #efd09845;
+  background: #081b1dd4;
+  box-shadow: 0 8px 24px #00000073;
+  opacity: 0;
+  transform: scale(0.95);
+  pointer-events: none;
+  cursor: grab;
+  transition: opacity 150ms ease, transform 150ms ease;
+}
+.bracelet-pet-hud:active { cursor: grabbing; }
+.bracelet.is-pet:hover .bracelet-pet-hud,
+.bracelet.is-pet:focus-within .bracelet-pet-hud,
+.bracelet.is-pet.is-menu-open .bracelet-pet-hud {
+  opacity: 1;
+  transform: scale(1);
+  pointer-events: auto;
+}
+.bracelet-pet-readout {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.bracelet-pet-readout strong {
+  font: 400 clamp(14px, var(--pet-size) * 0.11, 32px)/1 "Times New Roman", serif;
+  color: #fcf5de;
+}
+.bracelet-pet-readout strong.is-long { font-size: clamp(12px, var(--pet-size) * 0.08, 24px); }
+.bracelet-pet-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 5px;
+}
+.bracelet-pet-actions button {
+  width: clamp(22px, var(--pet-size) * 0.11, 28px);
+  height: clamp(22px, var(--pet-size) * 0.11, 28px);
+  padding: 0;
+  border-radius: 50%;
+  background: #143a38c4;
+}
+
+@media (max-height: 495px), (max-width: 380px) {
+  .bracelet h1 { gap: 6px; }
+  .bracelet h1 svg { width: 24px; height: 24px; }
+  .bracelet-status span { display: none; }
+  .bracelet-counter button { min-height: 26px; font-size: 11px; padding: 0 9px; }
+  .bracelet-try button { width: 34px; height: 34px; }
+}
+@media (max-height: 360px), (max-width: 280px) {
+  .bracelet {
+    --inset: 10px;
+    --top: 38px;
+    --bottom: 44px;
+  }
+  .bracelet h1 svg { width: 20px; height: 20px; }
+  .bracelet-pet-trigger span,
+  .bracelet-style-trigger span,
+  .bracelet-style-trigger .bracelet-swatch-dot { display: none; }
+  .bracelet-pet-trigger,
+  .bracelet-style-trigger { padding: 0; width: 28px; height: 28px; }
+  .bracelet-style-panel { padding: 10px; gap: 9px; }
+  .bracelet-preset-grid { gap: 5px; }
+  .bracelet-counter span:first-child::before,
+  .bracelet-counter span:first-child::after,
+  .bracelet-counter span:nth-of-type(2) { display: none; }
+  .bracelet-counter button { min-height: 22px; font-size: 10px; padding: 0 7px; gap: 4px; }
+  .bracelet-try { padding: 0; gap: 4px; }
+  .bracelet-try button { width: 28px; height: 28px; }
+  .bracelet-try strong { font-size: 12px; }
+  .bracelet-try p { display: none; }
+  .bracelet dt, .bracelet small { font-size: 10px; }
+  .bracelet dd { margin-top: 2px; }
+}
+@media (max-height: 240px), (max-width: 195px) {
+  .bracelet {
+    --inset: 6px;
+    --top: 30px;
+    --bottom: 30px;
+  }
+  .bracelet h1 { font-size: 0; gap: 0; }
+  .bracelet h1 svg { width: 18px; height: 18px; }
+  .bracelet-controls { gap: 4px; }
+  .bracelet-tool,
+  .bracelet-tool:not(.bracelet-pet-trigger):not(.bracelet-style-trigger),
+  .bracelet-pet-trigger,
+  .bracelet-style-trigger { min-height: 24px; min-width: 24px; width: 24px; height: 24px; }
+  .bracelet-style-panel { padding: 8px; gap: 7px; border-radius: 12px; }
+  .bracelet-preset-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .bracelet-custom-color { flex-wrap: wrap; }
+  .bracelet-tool svg { width: 12px; height: 12px; }
+  .bracelet-counter span,
+  .bracelet-counter button { display: none; }
+  .bracelet-counter strong { font-size: calc(var(--size) * 0.22); }
+  .bracelet-counter strong.is-long { font-size: calc(var(--size) * 0.15); }
+  .bracelet-try button { width: 22px; height: 22px; }
+  .bracelet-try strong { font-size: 11px; }
+  .bracelet dt { font-size: 9px; }
+  .bracelet dd { font-size: 11px; margin-top: 1px; }
+  .bracelet small { display: none; }
+}
+@media (max-width: 155px), (max-height: 155px) {
+  .bracelet.is-pet .bracelet-pet-hud {
+    max-width: 78%;
+    padding: 5px 6px;
+    gap: 3px;
+    border-radius: 14px;
+  }
+  .bracelet.is-pet .bracelet-pet-readout { gap: 4px; }
+  .bracelet.is-pet .bracelet-pet-dot { width: 5px; height: 5px; }
+  .bracelet.is-pet .bracelet-pet-readout strong { font-size: 12px; }
+  .bracelet.is-pet .bracelet-pet-readout strong.is-long { font-size: 10px; }
+  .bracelet.is-pet .bracelet-pet-actions {
+    display: grid;
+    grid-template-columns: repeat(2, 20px);
+    gap: 3px;
+  }
+  .bracelet.is-pet .bracelet-pet-actions button { width: 20px; height: 20px; }
+  .bracelet.is-pet .bracelet-pet-actions button svg { width: 11px; height: 11px; }
+}

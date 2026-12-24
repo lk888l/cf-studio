@@ -1,14 +1,14 @@
 import {
   defaultKnobConfig, knobCurrentLimitMax, knobEditableConfig, knobWheelCapability, validateKnobWheelGain,
   knobMessages, knobModeCount, knobReferenceChanged, knobReferenceEditableKeys, knobStrengthMax, validateKnobConfig,
-  type KnobCalibrationOptions, type KnobConfig, type KnobFrictionlessConfig,
+  coggingConfirmed, type KnobCalibrationOptions, type KnobCoggingConfig, type KnobConfig, type KnobField, type KnobFrictionlessConfig,
   type KnobOp, type KnobReferenceModeConfig, type KnobReferenceModes, type KnobTelemetry, type KnobWheelConfig,
 } from "./knob";
 import type { SerialPortOption } from "../types";
 
 export const electricalKeys = ["bus_voltage", "sense_gain", "current_kp", "current_ki"] as const;
 const legacyKeys = ["width", "strength", "endstop", "damping", "snap", "min_position", "max_position"] as const;
-export type KnobField = Exclude<keyof KnobConfig, "voltage_limit" | "frictionless" | "reference_modes">;
+export type { KnobField } from "./knob";
 export type ElectricalDraft = Pick<KnobConfig, typeof electricalKeys[number]>;
 export interface KnobEditor { base: KnobConfig; draft: KnobConfig }
 export function sameKnobValue(a: unknown, b: unknown): boolean {
@@ -61,11 +61,12 @@ export interface KnobWheelEditor {
 }
 export interface KnobWorkflowView {
   connected: boolean; busy: boolean; sending: boolean; status: KnobTelemetry | null;
+  positionEpoch: number;
   editor: KnobEditor; electrical: ElectricalDraft; conflict: boolean; wheelEditor: KnobWheelEditor;
   applyState: "editing" | "pending" | "applied" | "failed";
   phase: string; error: string; notice: string;
 }
-type Unit = "mode" | "current_limit" | `legacy:${number}` | "frictionless" | `reference:${number}`;
+type Unit = "mode" | "current_limit" | "cogging" | `legacy:${number}` | "frictionless" | `reference:${number}`;
 interface Pending { value: unknown; at: number }
 class Cancelled extends Error { constructor() { super("操作已取消"); } }
 const errorText = (e: unknown) => e instanceof Error ? e.message : String(e);
@@ -73,7 +74,7 @@ const message = (sample: KnobTelemetry) => knobMessages[sample.error ?? sample.f
 
 export class KnobWorkflow {
   private view: KnobWorkflowView = {
-    connected: false, busy: false, sending: false, status: null,
+    connected: false, busy: false, sending: false, status: null, positionEpoch: 0,
     editor: createKnobEditor(defaultKnobConfig), electrical: electricalFrom(defaultKnobConfig),
     conflict: false, applyState: "applied", phase: "", error: "", notice: "",
     wheelEditor: { draft: Number.NaN, dirty: false, state: "synced", error: "" },
@@ -84,6 +85,7 @@ export class KnobWorkflow {
   private inFlight?: { unit: Unit; value: unknown };
   private timer?: ReturnType<typeof setTimeout>;
   private epoch = 0;
+  private polling = false;
   private cancellation = new AbortController();
   // Old modes share their wire settings. Only unsubmitted input is kept per
   // mode; an ordinary switch always starts from the latest device settings.
@@ -104,13 +106,16 @@ export class KnobWorkflow {
     this.pending.clear(); clearTimeout(this.timer);
     this.publish({ error: errorText(error), applyState: "failed", connected: this.gateway.isConnected() });
   }
-  private accept(sample: KnobTelemetry, sent?: KnobConfig, fresh = false, submitted?: KnobConfig) {
+  private accept(sample: KnobTelemetry, sent?: KnobConfig, source: KnobOp | "connect" | "restore" = "status", submitted?: KnobConfig) {
+    const fresh = source === "connect" || source === "restore";
     const editor = this.view.editor;
     const electricDirty = this.electricalDirty();
     const changed = !sameKnobConfig(editor.base, knobEditableConfig(sample.config));
     const conflict = !fresh && !sent && changed && (knobEditorDirty(editor) || electricDirty || this.legacyDrafts.size > 0);
     if (conflict) { this.pending.clear(); clearTimeout(this.timer); }
     this.publish({ status: sample, connected: true,
+      // A new origin must reach position displays atomically with the new sample.
+      positionEpoch: this.view.positionEpoch + Number(source === "connect" || (source === "zero" && sample.ok)),
       ...(sample.state === "fault" ? { notice: "" } : {}),
       wheelEditor: this.view.wheelEditor.dirty ? this.view.wheelEditor : {
         draft: knobWheelCapability(sample)?.gain ?? Number.NaN, dirty: false, state: "synced", error: "",
@@ -124,8 +129,14 @@ export class KnobWorkflow {
   private async request(op: KnobOp, token: number, config?: KnobConfig): Promise<KnobTelemetry> {
     this.check(token);
     const submitted = config ? structuredClone(this.view.editor.draft) : undefined;
+    const requestedCogging = config?.cogging;
+    const coggingEdit = requestedCogging && !sameKnobValue(requestedCogging, this.view.editor.base.cogging);
     const sample = await this.gateway.request(op, config); this.check(token);
-    this.accept(sample, sample.ok ? config : undefined, false, submitted);
+    if (sample.ok && coggingEdit && !coggingConfirmed(requestedCogging, sample.config.cogging)) {
+      this.accept(sample);
+      throw new Error("设备未确认齿槽补偿设置，请检查回读值后重试");
+    }
+    this.accept(sample, sample.ok ? config : undefined, op, submitted);
     if (!sample.ok) throw new Error(message(sample));
     return sample;
   }
@@ -133,6 +144,11 @@ export class KnobWorkflow {
     const validation = validateKnobConfig(config, knobCurrentLimitMax(sample), knobStrengthMax(sample), undefined,
       knobModeCount(sample), sample?.reference_config_version);
     if (validation) return validation;
+    if (config.cogging && !sameKnobValue(config.cogging, sample?.config.cogging)) {
+      if (!sample?.config.cogging || !sample.cogging) return "当前固件未提供齿槽补偿参数";
+      if (config.cogging.enabled && !sample.cogging.valid) return knobMessages.cogging_calibrate_first!;
+      if (sample.cogging_report?.busy) return knobMessages.cogging_busy!;
+    }
     if (sample && knobReferenceChanged(config, sample.config) &&
         sample.state !== "idle" && !(sample.state === "active" && sample.live_haptics_config === true)) {
       return "此固件请先停机，再修改参考参数；升级固件可在线调参";
@@ -144,7 +160,7 @@ export class KnobWorkflow {
   private unitValue(unit: Unit, config: KnobConfig): unknown {
     if (unit.startsWith("legacy:")) return Object.fromEntries(legacyKeys.map(key => [key, config[key]]));
     if (unit.startsWith("reference:")) return config.reference_modes?.[unit.slice(10)];
-    return config[unit as "mode" | "current_limit" | "frictionless"];
+    return config[unit as "mode" | "current_limit" | "cogging" | "frictionless"];
   }
   private withUnit(base: KnobConfig, unit: Unit, value: unknown): KnobConfig {
     if (unit.startsWith("legacy:")) return { ...base, ...(value as Pick<KnobConfig, typeof legacyKeys[number]>) };
@@ -169,13 +185,27 @@ export class KnobWorkflow {
     if (this.view.connected) this.pending.set(unit, { value: structuredClone(value), at: this.now() + delay });
     return true;
   }
-  commit(delay = 0) {
+  private commitUnits(units: Unit[], delay: number) {
     if (this.view.busy || this.view.conflict) return;
     this.publish({ error: "" });
-    const common = this.stage("current_limit", delay), unit = this.modeUnit(this.view.editor.draft.mode);
-    const mode = unit ? this.stage(unit, delay) : true;
-    this.publish({ applyState: this.pending.size ? "pending" : common && mode && !this.dirty() ? "applied" : "editing" });
+    let valid = true;
+    for (const unit of units) if (!this.stage(unit, delay)) valid = false;
+    this.publish({ applyState: this.pending.size ? "pending" : valid && !this.dirty() ? "applied" : "editing" });
     this.schedule();
+  }
+  commit(delay = 0) {
+    const unit = this.modeUnit(this.view.editor.draft.mode);
+    this.commitUnits(unit ? ["current_limit", unit] : ["current_limit"], delay);
+  }
+  commitCogging(delay = 0) { this.commitUnits(["cogging"], delay); }
+  editCogging(changes: Partial<KnobCoggingConfig>) {
+    const { editor, status, connected, busy, conflict } = this.view;
+    const config = editor.draft.cogging;
+    if (busy || conflict || !connected || !config || !status?.cogging || status.cogging_report?.busy ||
+        (status.state !== "idle" && status.state !== "active")) return;
+    this.pending.delete("cogging");
+    this.publish({ editor: { ...editor, draft: { ...editor.draft, cogging: { ...config, ...changes } } },
+      applyState: "editing", error: "", notice: "" });
   }
   edit(key: KnobField, value: number) {
     if (this.view.busy) return;
@@ -260,10 +290,12 @@ export class KnobWorkflow {
     finally { if (token === this.epoch) { this.publish({ sending: false }); this.schedule(); } }
   }
   async poll() {
-    if (!this.view.connected || this.view.busy || this.view.sending) return;
+    if (!this.view.connected || this.view.busy || this.view.sending || this.polling) return;
+    this.polling = true;
     const token = this.epoch;
     try { await this.enqueue(async () => { if (!this.view.busy && !this.view.sending) await this.request("status", token); }); }
     catch (error) { this.failed(error, token); }
+    finally { this.polling = false; }
   }
   private cancel() {
     ++this.epoch; this.cancellation.abort(); this.cancellation = new AbortController();
@@ -290,7 +322,7 @@ export class KnobWorkflow {
     await this.gateway.connect(port); this.check(token);
     const sample = await this.gateway.request("status"); this.check(token);
     if (!sample.ok) throw new Error(message(sample));
-    this.pending.clear(); this.legacyDrafts.clear(); this.accept(sample, undefined, true);
+    this.pending.clear(); this.legacyDrafts.clear(); this.accept(sample, undefined, "connect");
     this.publish({ applyState: "applied" });
   }
   connect(port: string) { return this.operation(token => this.attach(port, token)); }
@@ -304,7 +336,7 @@ export class KnobWorkflow {
       if (invalid) throw new Error(`模式 ${mode} 还有无效输入：${invalid}`);
       this.pending.set(unit, { value: structuredClone(value), at: this.now() });
     }
-    for (const unit of ["current_limit", `legacy:${this.view.editor.draft.mode}`, "frictionless", ...Object.keys(this.view.editor.draft.reference_modes ?? {}).map(id => `reference:${id}`), "mode"] as Unit[]) {
+    for (const unit of ["current_limit", "cogging", `legacy:${this.view.editor.draft.mode}`, "frictionless", ...Object.keys(this.view.editor.draft.reference_modes ?? {}).map(id => `reference:${id}`), "mode"] as Unit[]) {
       if (!this.stage(unit, 0)) throw new Error(this.view.error);
     }
     while (this.pending.size) { const [unit, item] = [...this.pending][0]!; await this.send(unit, item, token); }
@@ -373,6 +405,13 @@ export class KnobWorkflow {
   command(op: Exclude<KnobOp, "status" | "configure" | "enable" | "disable">) {
     return this.operation(async token => {
       if (!this.view.connected) throw new Error("请先连接旋钮");
+      if (op === "calibrate_cogging") {
+        if (this.dirty() || this.view.conflict) throw new Error("请先确认或还原参数后再标定");
+        const sample = await this.request("status", token);
+        if (!sample.config.cogging || !sample.cogging || !sample.cogging_report) throw new Error("当前固件不支持齿槽标定");
+        if (!this.ready(sample) || sample.fault !== "none" || sample.cogging_report.busy) throw new Error("请先停机并等待采样就绪");
+        if (!sample.calibration.valid || !sample.calibration_quality?.verified) throw new Error(knobMessages.verified_calibration_required);
+      }
       if (op === "save" || op === "calibrate") {
         if (this.electricalDirty()) throw new Error("请先应用或还原电气设置");
         await this.flush(token);
@@ -432,7 +471,7 @@ export class KnobWorkflow {
   restore() {
     if (this.view.busy || this.view.sending || !this.view.status) return;
     this.pending.clear(); clearTimeout(this.timer); this.legacyDrafts.clear();
-    this.accept(this.view.status, undefined, true);
+    this.accept(this.view.status, undefined, "restore");
     this.publish({ error: "", notice: "", applyState: "applied" });
   }
   restoreReferenceDefaults() {

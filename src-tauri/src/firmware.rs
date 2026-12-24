@@ -1,5 +1,7 @@
 //! ST-Link and CMSIS-DAP SWD/JTAG service. Jobs own USB/TCP on a blocking worker and
 //! reserve the product lifecycle before attaching. No probe-rs CLI is spawned.
+use std::fs::{File, TryLockError};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -114,12 +116,12 @@ fn probe_id(info: &DebugProbeInfo) -> String {
     )
 }
 
-fn list_probes() -> Vec<ProbeListItem> {
-    StLinkFactory
-        .list_probes()
-        .into_iter()
-        .chain(CmsisDapFactory.list_probes())
-        .collect()
+fn list_probes(stlink_only: bool) -> Vec<ProbeListItem> {
+    let mut probes = StLinkFactory.list_probes();
+    if !stlink_only {
+        probes.extend(CmsisDapFactory.list_probes());
+    }
+    probes
 }
 
 fn select_usb_probe(probes: Vec<ProbeListItem>, id: &str) -> Result<DebugProbeInfo, String> {
@@ -146,6 +148,8 @@ fn select_usb_probe(probes: Vec<ProbeListItem>, id: &str) -> Result<DebugProbeIn
 pub struct ProbeConfig {
     pub probe_id: String,
     pub chip: TargetSelection,
+    #[serde(default)]
+    pub stlink_only: bool,
     pub speed_khz: u32,
     pub connect_under_reset: bool,
     #[serde(default)]
@@ -183,7 +187,26 @@ pub struct TargetIdentity {
 }
 
 impl ProbeConfig {
+    fn validate_request(&self, standalone: bool, mutating: bool) -> Result<(), String> {
+        self.validate()?;
+        if standalone && !self.stlink_only {
+            return Err("单片机烧录器仅支持 USB ST-Link 探针".into());
+        }
+        if mutating && self.chip == TargetSelection::AUTO && self.expected_target.is_none() {
+            return Err("请先连接并识别目标芯片，再确认烧录或擦除".into());
+        }
+        Ok(())
+    }
+
     fn validate(&self) -> Result<(), String> {
+        if self.stlink_only
+            && (!self.probe_id.starts_with("0483:")
+                || self.network.is_some()
+                || self.protocol != DebugProtocol::Swd
+                || self.chip != TargetSelection::AUTO)
+        {
+            return Err("单片机烧录器仅接受 ST-Link / SWD 和自动识别的 STM32 目标".into());
+        }
         if self.probe_id.is_empty() || self.probe_id.len() > 256 {
             return Err("请刷新并选择 ST-Link 或 CMSIS-DAP 烧录器".into());
         }
@@ -294,10 +317,7 @@ fn discover_target(mut probe: Probe, under_reset: bool) -> Result<(Probe, Resolv
         let mut memory = interface
             .memory_interface(&FullyQualifiedApAddress::v1_with_default_dp(0))
             .map_err(|error| detailed_error("无法访问芯片识别寄存器", error))?;
-        let id = memory
-            .read_word_32(0xe004_2000)
-            .map_err(|error| detailed_error("无法读取芯片器件 ID", error))?;
-        let address = firmware_target::size_register(id)?;
+        let (id, address) = firmware_target::read_identity(|address| memory.read_word_32(address))?;
         let mut size = [0; 2];
         memory
             .read_8(address, &mut size)
@@ -325,7 +345,7 @@ fn attach(config: &ProbeConfig) -> Result<(Session, ChipInfo), String> {
     let mut probe = if let Some(network) = &config.network {
         crate::sticks3_network::open_probe(network)?
     } else {
-        let info = select_usb_probe(list_probes(), &config.probe_id)?;
+        let info = select_usb_probe(list_probes(config.stlink_only), &config.probe_id)?;
         info.open().map_err(|error| {
             format!(
                 "{}。请关闭占用探针的其他烧录工具或 IDE，并检查对应的 USB 驱动和权限",
@@ -357,21 +377,31 @@ fn attach(config: &ProbeConfig) -> Result<(Session, ChipInfo), String> {
     let mut core = session
         .core(0)
         .map_err(|error| detailed_error("无法访问核心", error))?;
-    let id = core
-        .read_word_32(0xe004_2000)
-        .map_err(|error| detailed_error("无法读取芯片 ID", error))?;
+    let id = if config.chip == TargetSelection::AUTO {
+        let (id, _) = firmware_target::read_identity(|address| core.read_word_32(address))?;
+        if id & 0xfff != resolved.device_id {
+            return Err("连接期间芯片信息发生变化，请重新连接并识别".into());
+        }
+        id
+    } else {
+        core.read_word_32(0xe004_2000)
+            .map_err(|error| detailed_error("无法读取芯片 ID", error))?
+    };
     let mut size = [0; 2];
     core.read_8(resolved.size_register, &mut size)
         .map_err(|error| detailed_error("无法读取 Flash 容量", error))?;
     let flash_size = usize::from(u16::from_le_bytes(size)) * 1024;
     if let Some(chip) = config.chip.fixed() {
         check_identity(id, u16::from_le_bytes(size), chip)?;
-    } else if id & 0xfff != resolved.device_id || flash_size != resolved.flash_size {
+    } else if flash_size != resolved.flash_size {
         return Err("连接期间芯片信息发生变化，请重新连接并识别".into());
     }
     let mut uid = [0; 12];
     core.read_8(resolved.uid_register, &mut uid)
         .map_err(|error| detailed_error("无法读取芯片 UID", error))?;
+    if config.chip == TargetSelection::AUTO && (uid == [0; 12] || uid == [0xff; 12]) {
+        return Err("芯片 UID 无效，无法确认目标身份。请检查供电和读保护。".into());
+    }
     let info = ChipInfo {
         name: resolved.name.into(),
         target: resolved.target.into(),
@@ -402,13 +432,51 @@ fn check_confirmed_target(
     Ok(())
 }
 
-pub(crate) fn reserve(app: &AppHandle) -> Result<JobGuard, String> {
+// A standalone window and the control center are different processes. Both
+// must release the ST-Link before the other can attach or change its driver.
+// Keep the file in place. Closing its handle releases the OS lock even on exit.
+fn lock_stlink(directory: &Path) -> Result<File, String> {
+    std::fs::create_dir_all(directory).map_err(|e| format!("无法创建 ST-Link 锁目录: {e}"))?;
+    let file = File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(directory.join("stlink.lock"))
+        .map_err(|e| format!("无法打开 ST-Link 任务锁: {e}"))?;
+    file.try_lock().map_err(|e| match e {
+        TryLockError::WouldBlock => "另一个窗口正在使用 ST-Link，请等待其操作完成后重试".to_owned(),
+        TryLockError::Error(error) => format!("无法锁定 ST-Link: {error}"),
+    })?;
+    Ok(file)
+}
+
+pub(crate) fn reserve(app: &AppHandle, stlink: bool) -> Result<(JobGuard, Option<File>), String> {
+    let lock = if stlink {
+        // cache_dir is shared by the two app identifiers for the same user.
+        let cache = app
+            .path()
+            .cache_dir()
+            .map_err(|e| format!("无法定位用户缓存目录: {e}"))?;
+        Some(lock_stlink(&cache.join(crate::programmer::APP_ID))?)
+    } else {
+        None
+    };
+    Ok((reserve_session(app)?, lock))
+}
+
+fn reserve_session(app: &AppHandle) -> Result<JobGuard, String> {
+    if crate::programmer::is_standalone(app) {
+        // This process has no control sessions, tray, or background worker.
+        return app.state::<FirmwareState>().begin();
+    }
     let lifecycle = app.state::<ProductSessionLifecycle>();
     let _lifecycle = lifecycle.0.lock().map_err(|_| "产品会话生命周期锁已损坏")?;
     crate::desktop::ensure_foreground(app)?;
     app.state::<crate::sticks3_network::StickS3NetworkState>()
         .ensure_idle()?;
-    if app.state::<crate::knob::KnobState>().snapshot()?.connected
+    if app.state::<crate::foc::MotorHost>().is_connected()?
+        || app.state::<crate::knob::KnobState>().snapshot()?.connected
         || app.state::<crate::state::AppState>().snapshot()?.mode
             != crate::types::ConnectionMode::Disconnected
         || app.state::<crate::gamebox::GameBoxState>().snapshot()?.mode
@@ -423,7 +491,7 @@ pub(crate) fn reserve(app: &AppHandle) -> Result<JobGuard, String> {
             .snapshot()?
             .connected
     {
-        return Err("请先断开设备串口/演示/Mock 会话，再操作目标固件".into());
+        return Err("请先断开设备或演示会话，再操作目标固件".into());
     }
     app.state::<FirmwareState>().begin()
 }
@@ -585,15 +653,23 @@ enum Operation {
 async fn execute(
     app: AppHandle,
     config: ProbeConfig,
-    operation: Operation,
+    prepare: impl FnOnce() -> Result<Operation, String> + Send + 'static,
 ) -> Result<FirmwareReport, String> {
-    config.validate()?;
-    // Reserve synchronously before queueing the worker; connections also check
-    // this state while holding the same lifecycle lock.
-    let guard = reserve(&app)?;
+    // Hold the reservation through parsing as well as USB transfer, so a
+    // second request or a window close can't race a queued write.
+    let guard = reserve(&app, config.probe_id.starts_with("0483:"))?;
     tauri::async_runtime::spawn_blocking(move || {
         let _guard = guard;
         let state = app.state::<FirmwareState>();
+        let operation = prepare()
+            .and_then(|operation| {
+                config.validate_request(
+                    crate::programmer::is_standalone(&app),
+                    matches!(operation, Operation::Flash(_) | Operation::Erase),
+                )?;
+                Ok(operation)
+            })
+            .inspect_err(|error| state.progress("error", error, 0, None))?;
         execute_job(&config, operation, &state)
     })
     .await
@@ -719,9 +795,13 @@ pub fn firmware_status(state: State<'_, FirmwareState>) -> FirmwareStatus {
 }
 
 #[tauri::command]
-pub async fn firmware_list_probes() -> Result<Vec<ProbeOption>, String> {
-    tauri::async_runtime::spawn_blocking(|| {
-        list_probes()
+pub async fn firmware_list_probes(
+    app: AppHandle,
+    stlink_only: Option<bool>,
+) -> Result<Vec<ProbeOption>, String> {
+    let stlink_only = crate::programmer::is_standalone(&app) || stlink_only.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || {
+        list_probes(stlink_only)
             .into_iter()
             .map(|item| ProbeOption {
                 id: probe_id(&item.info),
@@ -744,7 +824,7 @@ pub async fn firmware_inspect(image: ImageRequest) -> Result<ImageSummary, Strin
 
 #[tauri::command]
 pub async fn firmware_read(app: AppHandle, config: ProbeConfig) -> Result<FirmwareReport, String> {
-    execute(app, config, Operation::Read).await
+    execute(app, config, || Ok(Operation::Read)).await
 }
 
 #[tauri::command]
@@ -752,12 +832,12 @@ pub async fn firmware_identify(
     app: AppHandle,
     config: ProbeConfig,
 ) -> Result<FirmwareReport, String> {
-    execute(app, config, Operation::Identify).await
+    execute(app, config, || Ok(Operation::Identify)).await
 }
 
 #[tauri::command]
 pub async fn firmware_reset(app: AppHandle, config: ProbeConfig) -> Result<FirmwareReport, String> {
-    execute(app, config, Operation::Reset).await
+    execute(app, config, || Ok(Operation::Reset)).await
 }
 
 #[tauri::command]
@@ -769,10 +849,10 @@ pub async fn firmware_verify(
     if config.chip != image.chip {
         return Err("文件检查时的目标芯片已改变，请重新检查".into());
     }
-    let prepared = tauri::async_runtime::spawn_blocking(move || prepare_image(&image))
-        .await
-        .map_err(|error| format!("固件解析任务中断: {error}"))??;
-    execute(app, config, Operation::Verify(prepared)).await
+    execute(app, config, move || {
+        prepare_image(&image).map(Operation::Verify)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -782,7 +862,7 @@ pub async fn firmware_erase(
     confirmation: String,
 ) -> Result<FirmwareReport, String> {
     validate_erase(config.chip, &confirmation)?;
-    execute(app, config, Operation::Erase).await
+    execute(app, config, || Ok(Operation::Erase)).await
 }
 
 fn validate_erase(chip: TargetSelection, confirmation: &str) -> Result<(), String> {
@@ -805,18 +885,71 @@ pub async fn firmware_flash(
     if config.chip != image.chip {
         return Err("固件检查时的目标芯片与当前产品不一致，请重新检查".into());
     }
-    let prepared = tauri::async_runtime::spawn_blocking(move || prepare_image(&image))
-        .await
-        .map_err(|error| format!("固件解析任务中断: {error}"))??;
-    if confirmed_sha256 != prepared.summary.sha256 {
-        return Err("固件内容与确认时的 SHA-256 不一致，请重新选择文件".into());
-    }
-    execute(app, config, Operation::Flash(prepared)).await
+    execute(app, config, move || {
+        let prepared = prepare_image(&image)?;
+        if confirmed_sha256 != prepared.summary.sha256 {
+            return Err("固件内容与确认时的 SHA-256 不一致，请重新选择文件".into());
+        }
+        Ok(Operation::Flash(prepared))
+    })
+    .await
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stlink_lock_excludes_a_second_handle_and_is_reusable_after_drop() {
+        let id = getrandom::u64().unwrap();
+        let directory = std::env::temp_dir().join(format!("stlink-test-{id}"));
+        let active = lock_stlink(&directory).unwrap();
+        assert!(lock_stlink(&directory).unwrap_err().contains("另一个窗口"));
+        drop(active);
+        drop(lock_stlink(&directory).unwrap());
+        std::fs::remove_file(directory.join("stlink.lock")).unwrap();
+        std::fs::remove_dir(directory).unwrap();
+    }
+
+    #[test]
+    fn programmer_accepts_only_auto_swd_stlink_jobs_and_requires_prior_identification() {
+        let request = serde_json::json!({
+            "chip": "auto", "probeId": "0483:3748:fixture", "stlinkOnly": true,
+            "protocol": "swd", "speedKhz": 1000, "connectUnderReset": true
+        });
+        let parse = |value| serde_json::from_value::<ProbeConfig>(value).unwrap();
+        let config = parse(request.clone());
+        assert!(config.validate_request(true, false).is_ok());
+        assert!(config.validate_request(true, true).is_err());
+        let mut confirmed = request.clone();
+        confirmed["expectedTarget"] = serde_json::json!({
+            "deviceId": 0x410, "flashSize": 65536, "uid": "0102030405060708090A0B0C"
+        });
+        assert!(parse(confirmed).validate_request(true, true).is_ok());
+        for (key, value) in [
+            ("stlinkOnly", serde_json::json!(false)),
+            ("chip", "stm32f103c8t6".into()),
+            ("probeId", "303a:4004:fixture".into()),
+            ("protocol", "jtag".into()),
+            ("speedKhz", 123.into()),
+            (
+                "network",
+                serde_json::json!({ "host": "192.168.0.4", "port": 4441, "serial": "14C19FD536F4" }),
+            ),
+        ] {
+            let mut changed = request.clone();
+            changed[key] = value;
+            assert!(
+                parse(changed).validate_request(true, false).is_err(),
+                "{key}"
+            );
+        }
+        let mut legacy = request;
+        legacy.as_object_mut().unwrap().remove("stlinkOnly");
+        let config = parse(legacy);
+        assert!(config.validate_request(false, false).is_ok());
+        assert!(config.validate_request(true, false).is_err());
+    }
 
     #[test]
     fn opening_a_serialless_probe_must_not_match_a_numbered_probe() {
