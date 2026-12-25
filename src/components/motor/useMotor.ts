@@ -11,7 +11,7 @@ import {
 
 export type Point = TracePoint;
 export type Run = <A extends Action>(action: A, success?: string) => Promise<ResultOf<A> | undefined>;
-export type Ask = (title: string, message: string, execute: () => void) => void;
+export type Ask = (label: string, message: string, execute: () => void) => void;
 
 export function useMotor() {
   const [view, setView] = useState<Snapshot | null>(null);
@@ -33,7 +33,13 @@ export function useMotor() {
     samples: Point[];
   }>({ session: null, link: null, active: false, samples: [] });
   const [recording, setRecording] = useState(false),
-    [logged, setLogged] = useState(0);
+    [logged, setLogged] = useState(0),
+    [exported, setExported] = useState(0);
+  useEffect(() => {
+    if (!notice) return;
+    const timer = setTimeout(() => setNotice(""), 3600);
+    return () => clearTimeout(timer);
+  }, [notice]);
   const accept = useCallback((next: Snapshot) => {
     if (next.session !== session.current || !mounted.current || next.sample < lastSample.current) return;
     setView(next);
@@ -120,7 +126,7 @@ export function useMotor() {
       lastSample.current = 0;
       setPoints([]);
       accept(next);
-    }, "节点身份已核对；连接未使能电机。");
+    }, "已连接，未发送使能命令。");
   };
   const release = async (physicalOff = false) => {
     const current = session.current;
@@ -151,7 +157,7 @@ export function useMotor() {
     try {
       await foc.stop(current);
       accept(await foc.snapshot(current, lastSample.current));
-      setNotice("已确认关桥；不会自动恢复输出。");
+      setNotice("已确认关桥，不会自动恢复输出。");
     } catch (reason) {
       setError(String(reason));
     } finally {
@@ -183,6 +189,7 @@ export function useMotor() {
         samples: [],
       };
       setLogged(0);
+      setExported(0);
       setRecording(true);
     }
   };
@@ -194,6 +201,7 @@ export function useMotor() {
     anchor.href = url;
     anchor.download = `g431-can${link.channel}-node${link.node}-${new Date().toISOString().replace(/[:.]/g, "-")}.csv`;
     anchor.click();
+    setExported(samples.length);
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
   return {
@@ -211,6 +219,7 @@ export function useMotor() {
     run,
     recording,
     logged,
+    unexported: logged > exported,
     toggleLog,
     exportLog,
   };

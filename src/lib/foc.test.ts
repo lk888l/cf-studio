@@ -6,6 +6,7 @@ import {
   mapEntries,
   numeric,
   objects,
+  pdoChange,
   traceCsv,
   wireBytes,
   type Snapshot,
@@ -55,6 +56,23 @@ describe("G431 firmware contract", () => {
     for (const text of ["60640010", "FF000020", Array(17).fill("60640020").join(" ")])
       expect(mapEntries(text, 8)).toBeNull();
     expect([7, 8, 9, 17, 19, 30, 49, 65].map(wireBytes)).toEqual([7, 8, 12, 20, 20, 32, 64, null]);
+  });
+  it("only offers an explicit RAM write for a changed and valid PDO configuration", () => {
+    const loaded = { slot: 1, cob: 0x40000201, transmission: 255, timer_ms: 20, inhibit: 0, entries: [0x60ff0020] };
+    const draft = { cob: "513", enabled: true, type: "255", timer: "20", inhibit: "0", entries: [0x60ff0020] };
+    expect(pdoChange(null, draft).config).toBeNull();
+    expect(pdoChange(loaded, draft)).toEqual({ config: null });
+    for (const change of [
+      { cob: "0x580" }, { cob: "0x800" }, { type: "241" }, { type: "" },
+      { timer: "-1" }, { timer: "65536" }, { entries: [] }, { entries: null },
+    ]) {
+      const result = pdoChange(loaded, { ...draft, ...change });
+      expect(result.config).toBeNull();
+      expect(result.issue).toBeTruthy();
+    }
+    expect(pdoChange(loaded, { ...draft, enabled: false }).config?.cob).toBe(0xc0000201);
+    const entries = [0x60400010, 0x60ff0020];
+    expect(pdoChange(loaded, { ...draft, entries }).config).toEqual({ ...loaded, entries });
   });
   it("does not unlock writes with expired, unconfirmed, reset, faulted or calibrating telemetry", () => {
     expect(canConfigure(null)).toBe(false);

@@ -116,6 +116,22 @@ export function driveState(status: number) {
     )[status & 0x6f] ?? "未知驱动状态"
   );
 }
+
+export function driveFeedback(view: Snapshot | null, pollError = "") {
+  const unconfirmed = view?.phase === "unconfirmed";
+  const stale = !!view && (view.reset || !!view.io_error || !!pollError ||
+    (view.mode ? view.age_ms > 500 : view.age_ms >= 1000));
+  const fault = !!view && (view.feedback.fault !== 0 || (view.feedback.status & 0x6f) === 8);
+  const output = !!view && !!view.mode && !stale && !fault && !unconfirmed &&
+    view.feedback.calibration === 4 && (view.feedback.status & 0x6f) === 0x27;
+  const tone = stale || fault || unconfirmed ? "fault" : view ? "live" : "idle";
+  const status = !view ? "未连接" : view.reset ? "节点已复位" : unconfirmed ? phases.unconfirmed
+    : stale ? "反馈未刷新" : fault ? `故障 0x${hex(view.feedback.fault)}` : phases[view.phase];
+  const detail = !view ? "gs_usb · 尚未连接" : tone === "fault" ? status
+    : `${view.source} · ${driveState(view.feedback.status)}`;
+  return { stale, fault, output, tone, status, detail };
+}
+
 export const calibrationStates = ["待校准", "对齐", "扫描", "停稳计算", "已校准", "校准失败"];
 export function canConfigure(view: Snapshot | null) {
   return (
@@ -221,4 +237,42 @@ export function mapEntries(text: string, slot: number): number[] | null {
     entries.push(word);
   }
   return size <= 64 ? entries : null;
+}
+
+type PdoDraft = {
+  cob: string;
+  enabled: boolean;
+  type: string;
+  timer: string;
+  inhibit: string;
+  entries: number[] | null;
+};
+
+export function pdoChange(loaded: Pdo | null, draft: PdoDraft): { config: Pdo | null; issue?: string } {
+  if (!loaded) return { config: null };
+  const { enabled, entries } = draft;
+  const id = numeric(draft.cob);
+  const transmission = numeric(draft.type);
+  const timer = numeric(draft.timer);
+  const inhibit = numeric(draft.inhibit);
+  const invalid = (issue: string) => ({ config: null, issue });
+  if (id === null || !Number.isInteger(id) || id < 0 || id > 0x7ff)
+    return invalid("COB-ID 请输入 0 至 0x7FF 的整数。");
+  if (enabled && !((id >= 0x181 && id <= 0x57f) || (id >= 0x680 && id <= 0x6df)))
+    return invalid("启用时请选择未占用的 COB-ID，范围为 0x181–0x57F 或 0x680–0x6DF。");
+  if (transmission === null || !Number.isInteger(transmission) || transmission < 0 ||
+    transmission > 255 || (transmission > 240 && transmission < 254))
+    return invalid("传输类型可选 0 至 240、254 或 255。");
+  const isU16 = (value: number | null): value is number =>
+    value !== null && Number.isInteger(value) && value >= 0 && value <= 65535;
+  if (!isU16(timer) || !isU16(inhibit)) return invalid("定时与抑制时间请输入 0 至 65535 的整数。");
+  if (!entries) return invalid("请检查映射方向、对象和位宽，最多可映射 16 项、64 B。");
+  if (enabled && !entries.length) return invalid("启用前至少添加一个映射对象。");
+
+  // Keep the device's RTR bit and compare decoded values so alternate number formats don't trigger a write.
+  const cob = ((loaded.cob & 0x40000000) | id | (enabled ? 0 : 0x80000000)) >>> 0;
+  if (cob === loaded.cob && transmission === loaded.transmission && timer === loaded.timer_ms &&
+    inhibit === loaded.inhibit && entries.length === loaded.entries.length &&
+    entries.every((word, i) => word === loaded.entries[i])) return { config: null };
+  return { config: { slot: loaded.slot, cob, transmission, timer_ms: timer, inhibit, entries } };
 }

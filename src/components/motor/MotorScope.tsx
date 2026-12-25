@@ -1,6 +1,7 @@
-import { Activity, Maximize2, Minimize2, Pause, Play } from "lucide-react";
-import { useEffect, useMemo, useState, type KeyboardEvent, type PointerEvent } from "react";
-import type { TracePoint } from "../../lib/foc";
+import { Activity, BatteryCharging, Gauge, Maximize2, Minimize2, Pause, Play, Radar, Waves } from "lucide-react";
+import { useEffect, useMemo, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from "react";
+import type { Feedback, TracePoint } from "../../lib/foc";
+import { LiquidGlass } from "../LiquidGlass";
 import { nearestSample, reading, scopeFrame, signals, type Channel, type ScopeFrame } from "./scope";
 import "./MotorScope.css";
 
@@ -11,6 +12,38 @@ const measurements = [
   ["max", "最大值"],
   ["peakToPeak", "峰峰值"],
 ] as const;
+
+interface ChannelProps {
+  channel: Channel;
+  onChannelChange: (channel: Channel) => void;
+  stale: boolean;
+}
+
+const metrics = [
+  ["position", "机械位置", Radar, 3],
+  ["velocity", "实际转速", Gauge, 2],
+  ["iq_ma", "交轴电流 Iq", Waves, 3],
+  ["bus_mv", "母线电压", BatteryCharging, 2],
+] as const;
+
+export function Telemetry({ feedback, stale, channel, onChannelChange }: ChannelProps & { feedback?: Feedback }) {
+  return (
+    <section className="motor-metrics" data-stale={stale} aria-label="实时反馈">
+      {metrics.map(([key, label, Icon, digits]) => {
+        const { color, unit, scale } = signals[key];
+        const value = feedback ? reading(feedback[key] * scale, digits) : "—";
+        return (
+          <button key={key} type="button" className="glass-card" style={{ "--signal": color } as CSSProperties}
+            aria-pressed={channel === key} onClick={() => onChannelChange(key)} title={`查看${label}波形`}>
+            <span className="motor-metric-icon"><Icon size={21} /></span>
+            <span>{label}</span>
+            <strong>{value} <small>{unit}</small></strong>
+          </button>
+        );
+      })}
+    </section>
+  );
+}
 
 function ScopePlot({
   frame,
@@ -203,15 +236,13 @@ function ScopePlot({
   );
 }
 
-interface ScopeProps {
+interface ScopeProps extends ChannelProps {
   points: readonly TracePoint[];
-  stale: boolean;
   expanded: boolean;
   onExpandedChange: (expanded: boolean) => void;
 }
 
-export function MotorScope({ points, stale, expanded, onExpandedChange }: ScopeProps) {
-  const [channel, setChannel] = useState<Channel>("velocity");
+export function MotorScope({ points, stale, expanded, onExpandedChange, channel, onChannelChange }: ScopeProps) {
   const [seconds, setSeconds] = useState(15);
   const [includeZero, setIncludeZero] = useState(false);
   const [held, setHeld] = useState<{
@@ -240,13 +271,10 @@ export function MotorScope({ points, stale, expanded, onExpandedChange }: ScopeP
     return () => window.removeEventListener("keydown", handleEscape);
   }, [expanded, onExpandedChange]);
   return (
-    <section className="motor-scope" aria-label="反馈示波">
+    <LiquidGlass as="section" variant="panel" className="motor-scope glass-card" aria-label="反馈示波">
       <header className="scope-heading">
         <div className="scope-title">
-          <span className="scope-icon">
-            <Activity size={21} aria-hidden="true" />
-          </span>
-          <h2>反馈示波</h2>
+          <h2><Activity size={19} aria-hidden="true" />反馈示波</h2>
           <span className="scope-status" data-state={held || stale ? "held" : newest ? "live" : "idle"}>
             <i />
             {status}
@@ -259,7 +287,7 @@ export function MotorScope({ points, stale, expanded, onExpandedChange }: ScopeP
             <select
               aria-label="示波信号"
               value={channel}
-              onChange={(event) => setChannel(event.target.value as Channel)}
+              onChange={(event) => onChannelChange(event.target.value as Channel)}
             >
               {Object.entries(signals).map(([key, info]) => (
                 <option key={key} value={key}>
@@ -271,7 +299,7 @@ export function MotorScope({ points, stale, expanded, onExpandedChange }: ScopeP
           </label>
           <fieldset className="scope-timebase" aria-label="示波窗口">
             <span aria-hidden="true">时间窗</span>
-            <div>
+            <div className="motor-segment">
               {windows.map((s) => (
                 <button type="button" key={s} aria-pressed={s === seconds} onClick={() => setSeconds(s)}>
                   {s} s
@@ -283,6 +311,7 @@ export function MotorScope({ points, stale, expanded, onExpandedChange }: ScopeP
         <div className="scope-actions">
           <button
             type="button"
+            className="secondary-button"
             disabled={!newest}
             aria-pressed={!!held}
             aria-label={held ? "恢复实时" : "冻结画面"}
@@ -294,6 +323,7 @@ export function MotorScope({ points, stale, expanded, onExpandedChange }: ScopeP
           </button>
           <button
             type="button"
+            className="secondary-button"
             aria-expanded={expanded}
             aria-label={expanded ? "还原布局" : "展开波形"}
             title={expanded ? "还原布局（Esc）" : "展开波形"}
@@ -364,6 +394,6 @@ export function MotorScope({ points, stale, expanded, onExpandedChange }: ScopeP
           </div>
         ))}
       </dl>
-    </section>
+    </LiquidGlass>
   );
 }

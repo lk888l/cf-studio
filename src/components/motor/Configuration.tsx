@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { BookOpen, Check, RefreshCw } from "lucide-react";
+import { BookOpen, Check, Database, HardDrive, RefreshCw, Route, Settings2, Wrench } from "lucide-react";
 import {
   calibrationStates,
   canConfigure,
@@ -8,11 +8,14 @@ import {
   numeric,
   objects,
   type Pdo,
+  pdoChange,
   type Service,
   type Snapshot,
   wireBytes,
 } from "../../lib/foc";
+import { LiquidGlass } from "../LiquidGlass";
 import type { Ask, Run } from "./useMotor";
+import "./Configuration.css";
 
 export type ConfigProps = {
   view: Snapshot | null;
@@ -56,33 +59,33 @@ export function Parameters({ view, busy, run, ask }: ConfigProps) {
         ...Object.fromEntries(result.map((value, index) => [list[index]!.address, value])),
       }));
   };
-  const write = (field: Field) => {
-    const value = numeric(draft[field.address] ?? "");
+  const write = (field: Field, value: number | null) => {
     if (value === null) return;
-    ask(
-      `写入 ${field.address}？`,
-      `${field.title}：${values[field.address] ?? "未读取"} → ${value}。仅写当前 RAM；通信参数、电流基准和 Kt 需显式保存并重启才生效。`,
-      () => {
-        void (async () => {
-          const actual = await run(
-            { kind: "write", index: field.index, sub: field.sub, value },
-            `已写入并读回 ${field.address}。`,
-          );
-          if (actual !== undefined) {
-            setValues((old) => ({ ...old, [field.address]: actual }));
-            setDraft((old) => ({ ...old, [field.address]: "" }));
-          }
-        })();
-      },
-    );
+    const apply = async () => {
+      const actual = await run(
+        { kind: "write", index: field.index, sub: field.sub, value },
+        `已写入并读回 ${field.address}。`,
+      );
+      if (actual !== undefined) {
+        setValues((old) => ({ ...old, [field.address]: actual }));
+        setDraft((old) => ({ ...old, [field.address]: "" }));
+      }
+    };
+    if (field.address === "1003:00") {
+      ask("清除错误历史", "将删除设备上记录的全部错误历史。", () => void apply());
+    } else void apply();
   };
   return (
-    <section className="motor-card">
-      <small>OBJECT DICTIONARY / SDO</small>
-      <h2>参数字典</h2>
-      <p>设备值须实读。只读项不提供输入；控制字、映射和 Flash 命令走专用流程。</p>
+    <LiquidGlass as="section" variant="panel" className="glass-card motor-card">
+      <div className="motor-section-heading">
+        <h2><Database size={18} />SDO 对象</h2>
+        <button type="button" className="primary-button" disabled={!canRead || !visible.length} onClick={() => void read(visible)}>
+          <RefreshCw size={14} />读取本页
+        </button>
+      </div>
+      <p>先读取设备值，再逐项写入 RAM。节点 ID、速率、基准电流和 Kt 需保存到 Flash 并重启后生效。</p>
       <div className="motor-filters">
-        <div className="motor-buttons">
+        <div className="motor-segment">
           {choices.map((choice) => (
             <button
               type="button"
@@ -99,6 +102,7 @@ export function Parameters({ view, busy, run, ask }: ConfigProps) {
           ))}
         </div>
         <input
+          type="search"
           aria-label="搜索对象字典"
           placeholder="搜索索引、中文或对象名"
           value={search}
@@ -123,6 +127,7 @@ export function Parameters({ view, busy, run, ask }: ConfigProps) {
             {visible.map((field) => {
               const rates = nodeRates[field.address],
                 text = draft[field.address] ?? "",
+                candidate = numeric(text),
                 input = (value: string) => setDraft({ ...draft, [field.address]: value });
               return (
                 <tr key={field.address}>
@@ -142,6 +147,7 @@ export function Parameters({ view, busy, run, ask }: ConfigProps) {
                       rates ? (
                         <select
                           value={text}
+                          disabled={busy}
                           aria-label={`${field.address} 新值`}
                           onChange={(event) => input(event.target.value)}
                         >
@@ -155,6 +161,7 @@ export function Parameters({ view, busy, run, ask }: ConfigProps) {
                       ) : (
                         <input
                           aria-label={`${field.address} 新值`}
+                          disabled={busy}
                           value={text}
                           placeholder={`默认 ${field.initial}`}
                           onChange={(event) => input(event.target.value)}
@@ -168,25 +175,30 @@ export function Parameters({ view, busy, run, ask }: ConfigProps) {
                     <div className="motor-buttons">
                       <button
                         type="button"
+                        className="small-action"
                         disabled={!canRead}
                         aria-label={`读取 ${field.address}`}
                         onClick={() => void read([field])}
                       >
-                        读
+                        读取
                       </button>
                       {field.editable && (
                         <button
                           type="button"
+                          className="small-action"
                           disabled={
                             busy ||
                             !canConfigure(view) ||
                             values[field.address] === undefined ||
-                            numeric(text) === null
+                            candidate === null ||
+                            candidate === values[field.address] ||
+                            (field.address === "1003:00" && candidate !== 0)
                           }
+                          title={values[field.address] === undefined ? "请先读取设备值" : "写入 RAM 并读回核对"}
                           aria-label={`写入 ${field.address}`}
-                          onClick={() => write(field)}
+                          onClick={() => write(field, candidate)}
                         >
-                          写
+                          写入
                         </button>
                       )}
                     </div>
@@ -199,35 +211,30 @@ export function Parameters({ view, busy, run, ask }: ConfigProps) {
         {!visible.length && <p>没有匹配的对象。</p>}
       </div>
       <div className="motor-table-footer">
-        <button type="button" disabled={!canRead || !visible.length} onClick={() => void read(visible)}>
-          <RefreshCw size={14} />
-          读取本页
-        </button>
         <span>
           {fields.length} 项 · 第 {page + 1} / {Math.max(1, Math.ceil(fields.length / 12))} 页
         </span>
-        <button type="button" disabled={page === 0} onClick={() => setPage(page - 1)}>
+        <button type="button" className="small-action" disabled={page === 0} onClick={() => setPage(page - 1)}>
           上一页
         </button>
-        <button type="button" disabled={(page + 1) * 12 >= fields.length} onClick={() => setPage(page + 1)}>
+        <button type="button" className="small-action" disabled={(page + 1) * 12 >= fields.length} onClick={() => setPage(page + 1)}>
           下一页
         </button>
       </div>
-    </section>
+    </LiquidGlass>
   );
 }
 
 const slotLabel = (slot: number) => `${slot <= 4 ? "R" : "T"}PDO${((slot - 1) % 4) + 1}`;
-export function PdoEditor({ view, busy, run, ask }: ConfigProps) {
+export function PdoEditor({ view, busy, run }: Omit<ConfigProps, "ask">) {
   const [slot, setSlot] = useState(1),
     [loaded, setLoaded] = useState<Pdo | null>(null),
     [cob, setCob] = useState(""),
     [enabled, setEnabled] = useState(false);
-  const [type, setType] = useState("255"),
-    [timer, setTimer] = useState("0"),
-    [inhibit, setInhibit] = useState("0"),
+  const [type, setType] = useState(""),
+    [timer, setTimer] = useState(""),
+    [inhibit, setInhibit] = useState(""),
     [words, setWords] = useState("");
-  const [picked, setPicked] = useState("");
   const show = (config: Pdo) => {
     setLoaded(config);
     setCob(`0x${hex(config.cob & 2047, 3)}`);
@@ -237,58 +244,31 @@ export function PdoEditor({ view, busy, run, ask }: ConfigProps) {
     setInhibit(String(config.inhibit));
     setWords(config.entries.map((word) => hex(word, 8)).join("\n"));
   };
-  const read = async () => {
-    const config = await run({ kind: "read_pdo", slot });
+  const canRead = !!view && !view.reset && !busy && view.phase === "idle";
+  const read = async (number: number) => {
+    const config = await run({ kind: "read_pdo", slot: number });
     if (config) show(config);
+    else setLoaded(null);
   };
   const entries = mapEntries(words, slot);
   const size = entries?.reduce((sum, word) => sum + (word & 255) / 8, 0) ?? 0;
-  const id = numeric(cob),
-    trans = numeric(type),
-    ms = numeric(timer),
-    quiet = numeric(inhibit);
-  const valid =
-    id !== null &&
-    Number.isInteger(id) &&
-    id >= 0 &&
-    id <= 2047 &&
-    trans !== null &&
-    Number.isInteger(trans) &&
-    trans >= 0 &&
-    trans <= 255 &&
-    (trans <= 240 || trans >= 254) &&
-    [ms, quiet].every((val) => val !== null && Number.isInteger(val) && val >= 0 && val <= 65535) &&
-    !!entries &&
-    (!enabled || entries.length > 0);
-  const save = () => {
-    if (!valid || !loaded || !entries || id === null || trans === null || ms === null || quiet === null)
-      return;
-    const config: Pdo = {
-      slot,
-      cob: ((loaded.cob & 0x40000000) | id | (enabled ? 0 : 0x80000000)) >>> 0,
-      transmission: trans,
-      timer_ms: ms,
-      inhibit: quiet,
-      entries,
-    };
-    ask(
-      `应用 ${slotLabel(slot)} 映射？`,
-      "仅在关桥状态改写 RAM：先禁用、清计数、写映射与定时，最后恢复所选启用位并读回。请核对总线上其他节点的 COB-ID。",
-      () => {
-        void (async () => {
-          const ok = await run({ kind: "write_pdo", config }, "映射与通信参数已写入并读回。");
-          if (ok !== undefined) show(config);
-          else setLoaded(null);
-        })();
-      },
-    );
+  const { config, issue } = pdoChange(loaded, { cob, enabled, type, timer, inhibit, entries });
+  const save = async () => {
+    if (!config) return;
+    const ok = await run({ kind: "write_pdo", config }, "映射与通信参数已写入并读回。");
+    if (ok !== undefined) show(config);
+    else setLoaded(null);
   };
   return (
-    <section className="motor-card">
-      <small>PROCESS DATA / MAPPING</small>
-      <h2>PDO 路由</h2>
-      <p>手动配置全部 4 收 / 4 发槽位。周期驱动临时配置所需槽，关桥后恢复，不自动写 Flash。</p>
-      <div className="motor-slots">
+    <LiquidGlass as="section" variant="panel" className="glass-card motor-card">
+      <div className="motor-section-heading">
+        <h2><Route size={18} />映射与通信</h2>
+        <button type="button" className="secondary-button" disabled={!canRead} onClick={() => void read(slot)}>
+          <RefreshCw size={15} />{loaded ? "重新读取" : "读取"} {slotLabel(slot)}
+        </button>
+      </div>
+      <p>空闲时点选槽位即可读取。应用前请核对总线上的 COB-ID，修改仅写入 RAM。</p>
+      <div className="motor-slots motor-segment">
         {Array.from({ length: 8 }, (_, index) => index + 1).map((number) => (
           <button
             type="button"
@@ -296,32 +276,25 @@ export function PdoEditor({ view, busy, run, ask }: ConfigProps) {
             disabled={busy}
             aria-pressed={slot === number}
             onClick={() => {
-              if (slot === number) return;
+              if (slot === number && loaded) return;
               setSlot(number);
               setLoaded(null);
-              setPicked("");
+              setEnabled(false);
+              setType("");
+              setTimer("");
+              setInhibit("");
               setWords("");
               setCob("");
+              if (canRead) void read(number);
             }}
           >
             {slotLabel(number)}
           </button>
         ))}
       </div>
-      <div className="motor-buttons">
-        <button
-          type="button"
-          disabled={busy || !view || view.reset || view.phase !== "idle"}
-          onClick={() => void read()}
-        >
-          <RefreshCw size={15} />
-          读取 {slotLabel(slot)}
-        </button>
-        <span>{loaded ? "已读取设备配置" : "读取后才可编辑"}</span>
-      </div>
       <fieldset className="motor-pdo-form" disabled={!loaded || busy || !canConfigure(view)}>
         <legend>
-          {slotLabel(slot)} · {slot <= 4 ? "主站 → 驱动" : "驱动 → 主站"}
+          {slotLabel(slot)} · {slot <= 4 ? "主站 → 驱动" : "驱动 → 主站"} · {loaded ? "已读取" : "待读取"}
         </legend>
         <div className="motor-fields">
           <label>
@@ -360,9 +333,9 @@ export function PdoEditor({ view, busy, run, ask }: ConfigProps) {
           </label>
           <div>
             <label>
-              可映射对象
-              <select value={picked} onChange={(event) => setPicked(event.target.value)}>
-                <option value="">选择字段</option>
+              追加映射对象
+              <select value="" onChange={(event) => setWords([words.trim(), event.target.value].filter(Boolean).join("\n"))}>
+                <option value="">选择字段以追加</option>
                 {objects
                   .filter((item) => item.mappable && (slot > 4 || item.writable))
                   .map((item) => (
@@ -375,48 +348,39 @@ export function PdoEditor({ view, busy, run, ask }: ConfigProps) {
                   ))}
               </select>
             </label>
-            <button
-              type="button"
-              disabled={!picked}
-              onClick={() => setWords([words.trim(), picked].filter(Boolean).join("\n"))}
-            >
-              追加字段
-            </button>
             <p>
               {entries
                 ? `${entries.length}/16 项 · ${size} B 有效 · ${wireBytes(size)} B 线上 · ${size > 8 ? "FD+BRS" : "经典 CAN"}`
-                : "映射方向、长度或对象错误"}
+                : "映射无效"}
             </p>
           </div>
         </div>
-        <button type="button" className="motor-primary" disabled={!valid} onClick={save}>
+        {issue && <p className="motor-warn" role="alert">{issue}</p>}
+        <button type="button" className="primary-button" disabled={!config} onClick={() => void save()}>
           <Check size={15} />
           应用到 RAM
         </button>
       </fieldset>
-      <div className="motor-readout">
-        <BookOpen size={16} />
-        <span>启用压缩格式前须有唯一的两字映射。改 RPDO 前先关闭压缩格式。</span>
+      <div className="motor-service">
+        <div>
+          <h3><BookOpen size={16} />压缩 MIT 格式</h3>
+          <p>仅切换 2004:01，不使能电机。启用前须有唯一的两字映射，改 RPDO 前先关闭压缩格式。</p>
+        </div>
+        <div className="motor-buttons">
+          {[false, true].map((on) => (
+            <button
+              type="button"
+              className="secondary-button"
+              key={String(on)}
+              disabled={busy || !canConfigure(view)}
+              onClick={() => void run({ kind: "packed", on }, `已${on ? "启用" : "关闭"}压缩 MIT 格式。`)}
+            >
+              {on ? "启用" : "关闭"}压缩格式
+            </button>
+          ))}
+        </div>
       </div>
-      <div className="motor-buttons">
-        {[false, true].map((on) => (
-          <button
-            type="button"
-            key={String(on)}
-            disabled={busy || !canConfigure(view)}
-            onClick={() =>
-              ask(
-                `${on ? "启用" : "关闭"}压缩 MIT 格式？`,
-                "写入 2004:01，不使能电机；范围和附加限值不跨重启保留。",
-                () => void run({ kind: "packed", on }, "格式设置已确认。"),
-              )
-            }
-          >
-            {on ? "启用" : "关闭"}压缩格式
-          </button>
-        ))}
-      </div>
-    </section>
+    </LiquidGlass>
   );
 }
 
@@ -450,18 +414,31 @@ const services: [Service, string, string][] = [
 export function Maintenance({ view, busy, run, ask }: ConfigProps) {
   const [result, setResult] = useState<number[] | null>(null);
   const sample = view?.feedback;
+  const perform = (command: Service, name: string, description: string) => {
+    const send = () => {
+      if (command === "calibrate" || command === "slow_scan") setResult(null);
+      void run(
+        { kind: "service", command },
+        command === "reboot" || command === "reset_communication"
+          ? "已发送定向复位，请重新连接。"
+          : `已发送${name}命令。`,
+      );
+    };
+    if (command === "compensation_on" || command === "compensation_off" || command === "reset_fault") {
+      send();
+    } else ask(name, description, send);
+  };
   return (
     <>
-      <section className="motor-card">
-        <small>COMMISSIONING / ELECTRICAL</small>
-        <h2>校准与故障</h2>
+      <LiquidGlass as="section" variant="panel" className="glass-card motor-card motor-calibration">
+        <h2><Settings2 size={18} />校准与故障</h2>
         <div className="motor-route">
           <span>校准 · {sample ? (calibrationStates[sample.calibration] ?? "未知") : "—"}</span>
           <span>故障码 · {sample ? `0x${hex(sample.fault)}` : "—"}</span>
         </div>
-        <p>校准中可以立即关桥。Halt 不是关桥；拔掉 CAN 线也不是急停。</p>
         <button
           type="button"
+          className="secondary-button"
           disabled={!view || view.reset || busy || view.phase !== "idle"}
           onClick={() =>
             void run({
@@ -479,20 +456,20 @@ export function Maintenance({ view, busy, run, ask }: ConfigProps) {
             })
           }
         >
-          读取校准结果
+          <RefreshCw size={14} />读取校准结果
         </button>
+        <p>校准中可随时点击「立即关桥」。Halt 暂停时仍使能，拔掉 CAN 线无法保证停机。</p>
         {result && (
           <div className="motor-readout">
             极对数 {result[0]} · 方向 {result[1]} · 偏置 {result[2]?.toFixed(5)} rad · 电流配置{" "}
             {result[3]?.toFixed(3)} A · Kt {result[4]?.toFixed(4)} Nm/A · ISR 峰值 {result[5]} cycles
           </div>
         )}
-      </section>
+      </LiquidGlass>
       <div className="motor-two">
         {[services.slice(0, 5), services.slice(5)].map((group, index) => (
-          <section className="motor-card" key={group[0]?.[0]}>
-            <small>{index ? "NONVOLATILE / NMT" : "SERVICE / RAM"}</small>
-            <h2>{index ? "存储与复位" : "维护动作"}</h2>
+          <LiquidGlass as="section" variant="panel" className="glass-card motor-card" key={group[0]?.[0]}>
+            <h2>{index ? <><HardDrive size={18} />存储与复位</> : <><Wrench size={18} />维护操作</>}</h2>
             {group.map(([command, name, description]) => {
               const fault =
                 command === "reset_fault" &&
@@ -505,37 +482,23 @@ export function Maintenance({ view, busy, run, ask }: ConfigProps) {
                 ![1, 2, 3].includes(view.feedback.calibration);
               return (
                 <div className="motor-service" key={command}>
-                  <div>
-                    <strong>{name}</strong>
-                    <p>{description}</p>
-                  </div>
+                  <p>{description}</p>
                   <button
                     type="button"
+                    className={command === "restore" ? "danger-button" : "secondary-button"}
                     disabled={
                       busy ||
                       !(command === "reset_fault" ? fault : canConfigure(view)) ||
                       (command === "slow_scan" && sample?.calibration !== 4)
                     }
-                    onClick={() =>
-                      ask(
-                        `${name}？`,
-                        description,
-                        () =>
-                          void run(
-                            { kind: "service", command },
-                            command === "reboot" || command === "reset_communication"
-                              ? "已发送定向复位，请重新连接。"
-                              : `已发送：${name}。`,
-                          ),
-                      )
-                    }
+                    onClick={() => perform(command, name, description)}
                   >
-                    执行
+                    {name}
                   </button>
                 </div>
               );
             })}
-          </section>
+          </LiquidGlass>
         ))}
       </div>
     </>

@@ -1597,17 +1597,6 @@ code { font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace; }
 [data-theme="dark"] .knob-power,
 [data-theme="dark"] .knob-diagnostics,
 [data-theme="dark"] .knob-chart { background: rgba(14, 23, 38, .55); border-color: rgba(145, 172, 218, .16); }
-[data-theme="dark"] .motor-studio {
-  --ink: #dbeae6;
-  --muted: #8ea9a4;
-  --line: rgba(138, 179, 170, .24);
-  --teal: #28a695;
-  background: #0e191a;
-}
-[data-theme="dark"] .motor-head { background: #0e191a; }
-[data-theme="dark"] .motor-studio button,
-[data-theme="dark"] .motor-studio :is(input, select, textarea) { background: #152527; color: var(--ink); }
-[data-theme="dark"] .motor-studio button:not(:disabled):hover { background: #1d3538; }
 [data-theme="dark"] .pet-studio {
   --pet-ink: #e4def0;
   --pet-muted: #9f96b4;
