@@ -4,7 +4,6 @@ import recordedReferencePacket from "./__fixtures__/knob-reference-modes-status.
 import recordedV8Packet from "./__fixtures__/knob-v8-status.json";
 import recordedV22Defaults from "./__fixtures__/knob-v22-defaults.json";
 import {
-  defaultKnobConfig,
   KnobGateway,
   knobCurrentLimitMax,
   knobDetentPeak,
@@ -27,10 +26,12 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("./device", () => ({ isTauriRuntime: () => true }));
 
 const asTelemetry = (raw: unknown): KnobTelemetry => structuredClone(raw) as KnobTelemetry;
+const sampleConfig = { ...knobEditableConfig(asTelemetry(recordedV8Packet).config),
+  mode: 1, width: Math.PI / 18, snap: 0.55, sense_gain: 0.15 };
 
 describe("SmartKnob UI helpers & validation", () => {
   it("enforces motor current, gain, detent and range limits", () => {
-    expect(validateKnobConfig(defaultKnobConfig)).toBeNull();
+    expect(validateKnobConfig(sampleConfig)).toBeNull();
     expect(maxKnobCurrent).toBe(4.5);
     expect(maxKnobStrength).toBe(1000);
     expect(knobCurrentLimitMax(null)).toBe(4.5);
@@ -48,23 +49,23 @@ describe("SmartKnob UI helpers & validation", () => {
       { max_position: 1.5 },
       { mode: 4 },
     ]) {
-      expect(validateKnobConfig({ ...defaultKnobConfig, ...patch })).not.toBeNull();
+      expect(validateKnobConfig({ ...sampleConfig, ...patch })).not.toBeNull();
     }
   });
 
   it("computes static detent peak previews for smart_knob and legacy profiles", () => {
-    const config = { ...defaultKnobConfig, strength: 5, current_limit: 4.5 };
+    const config = { ...sampleConfig, strength: 5, current_limit: 4.5 };
     for (const [snap, peakDegrees] of [[0.55, 4.5], [0.75, 6.5]] as const) {
       const peak = knobDetentPeak({ ...config, snap }, "smart_knob");
       expect(peak?.requested).toBeCloseTo(5 * peakDegrees * Math.PI / 180, 12);
       expect(peak?.target).toBe(peak?.requested);
       expect(peak?.limited).toBe(false);
     }
-    const fine = { ...defaultKnobConfig, width: Math.PI / 180, strength: 5, current_limit: 4.5 };
+    const fine = { ...sampleConfig, width: Math.PI / 180, strength: 5, current_limit: 4.5 };
     expect(knobDetentPeak(fine)?.requested).toBeCloseTo(5 * 0.35 * Math.PI / 180, 12);
     expect(knobDetentPeak(fine, "localized_barrier")?.requested).toBeCloseTo(5 * 0.5 * Math.PI / 180, 12);
-    expect(knobDetentPeak({ ...defaultKnobConfig, mode: 0 })).toBeNull();
-    expect(knobDetentPeak(defaultKnobConfig, "unknown_profile")).toBeNull();
+    expect(knobDetentPeak({ ...sampleConfig, mode: 0 })).toBeNull();
+    expect(knobDetentPeak(sampleConfig, "unknown_profile")).toBeNull();
   });
 
   it("decodes MT6701, AS5600, unknown encoder, and fault-invalidated magnetic statuses", () => {
@@ -181,14 +182,18 @@ describe("SmartKnob typed Rust IPC gateway", () => {
       .mockResolvedValueOnce({ connected: true, sessionId: 90, portName: "COM7" })
       .mockResolvedValueOnce(recordedV8Packet)
       .mockResolvedValueOnce(recordedV8Packet)
+      .mockResolvedValueOnce(recordedV8Packet)
       .mockResolvedValueOnce(recordedV22Defaults.reference_defaults);
     await gateway.connect("COM7");
     await gateway.request("enable");
-    await gateway.calibrate({ current: 0.12, max_current: 0.2, voltage: 3 });
+    await gateway.request("calibrate");
+    expect(mockedInvoke).toHaveBeenLastCalledWith("knob_calibrate", { expectedSessionId: 90 }, undefined);
+    await gateway.applyPreset(2);
+    expect(mockedInvoke).toHaveBeenLastCalledWith("knob_apply_preset", { expectedSessionId: 90, preset: 2 }, undefined);
     const defaults = await gateway.referenceDefaults();
     expect(Object.keys(defaults)).toHaveLength(12);
     expect(mockedInvoke.mock.calls.map(([cmd]) => cmd)).toEqual([
-      "knob_connect", "knob_command", "knob_calibrate", "knob_reference_defaults",
+      "knob_connect", "knob_command", "knob_calibrate", "knob_apply_preset", "knob_reference_defaults",
     ]);
 
     // Pre-send validation error keeps session connected according to Rust snapshot

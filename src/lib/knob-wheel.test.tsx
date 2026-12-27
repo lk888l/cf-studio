@@ -24,7 +24,7 @@ class Device implements KnobWorkflowGateway {
   async disconnect() { this.connected = false; }
   isConnected() { return this.connected; }
   async referenceDefaults() { return structuredClone(this.sample.config.reference_modes!); }
-  async calibrate(): Promise<KnobTelemetry> { throw new Error("unexpected calibration"); }
+  async applyPreset(): Promise<KnobTelemetry> { throw new Error("unexpected preset"); }
   async request(op: KnobOp, config?: unknown) {
     expect(config).toBeUndefined(); this.calls.push({ op });
     if (op === "wheel_enable" || op === "wheel_disable") this.sample.usb_wheel!.enabled = op === "wheel_enable";
@@ -170,7 +170,7 @@ describe("USB wheel speed workflow", () => {
     expect(device.calls).toEqual([{ op: "wheel_configure", wheel: { gain } }]);
     expect(workflow.snapshot().wheelEditor).toMatchObject({ dirty: false, state: "applied", error: "" });
     expect(workflow.snapshot().status?.usb_wheel?.gain).toBeCloseTo(gain, 6);
-    expect(workflow.snapshot().editor.draft.current_limit).toBe(0.4);
+    expect(workflow.snapshot().editor!.draft.current_limit).toBe(0.4);
     expect(sample.config).toEqual(before.config); expect(sample.calibration).toEqual(before.calibration);
     expect(sample.state).toBe("active"); expect(sample.usb_wheel!.enabled).toBe(false);
     await workflow.disconnect();
@@ -193,7 +193,7 @@ describe("USB wheel speed workflow", () => {
       expect(workflow.snapshot().wheelEditor.error).toContain("升级固件");
       await workflow.disconnect(); await workflow.applyWheel();
       expect(device.calls).toEqual([]);
-      expect(workflow.snapshot().wheelEditor.error).toContain("先连接");
+      expect(workflow.snapshot().error).toContain("先连接");
     }
   });
   it("polls actual values without overwriting an unsubmitted or empty draft", async () => {
@@ -218,11 +218,16 @@ describe("USB wheel speed workflow", () => {
       return reply;
     };
     workflow.editWheelGain(2); await workflow.applyWheel();
-    expect(workflow.snapshot().wheelEditor).toMatchObject({ draft: 2, dirty: true, state: "failed" });
-    expect(workflow.snapshot().wheelEditor.error).toContain("未确认");
-    expect(workflow.snapshot().status?.usb_wheel?.gain).not.toBe(2);
-    await workflow.poll();
-    expect(workflow.snapshot().wheelEditor.state).toBe("failed");
+    if (failure === "transport") {
+      expect(workflow.snapshot()).toMatchObject({ connected: false, status: null, editor: null, electrical: null });
+      expect(workflow.snapshot().error).toContain("未确认");
+    } else {
+      expect(workflow.snapshot().wheelEditor).toMatchObject({ draft: 2, dirty: true, state: "failed" });
+      expect(workflow.snapshot().wheelEditor.error).toContain("未确认");
+      expect(workflow.snapshot().status?.usb_wheel?.gain).not.toBe(2);
+      await workflow.poll();
+      expect(workflow.snapshot().wheelEditor.state).toBe("failed");
+    }
     expect(device.calls.filter(call => call.op === "wheel_configure")).toHaveLength(1);
     await workflow.disconnect();
   });
@@ -247,13 +252,13 @@ describe("USB wheel speed workflow", () => {
     workflow.editWheelGain(2); const applying = workflow.applyWheel();
     await vi.waitFor(() => expect(device.calls).toHaveLength(1));
     await workflow.disconnect();
-    expect(workflow.snapshot().wheelEditor).toMatchObject({ draft: 2, state: "failed" });
+    expect(workflow.snapshot().wheelEditor).toMatchObject({ draft: Number.NaN, dirty: false, state: "synced" });
     const reconnecting = workflow.connect("COM_TEST");
     const ack = packet(); ack.usb_wheel!.gain = 2; ack.usb_wheel!.steps_per_turn = 72;
     resolve(ack); await applying; await reconnecting;
     expect(workflow.snapshot().connected).toBe(true);
     expect(workflow.snapshot().status?.usb_wheel?.gain).toBe(1);
-    expect(workflow.snapshot().wheelEditor).toMatchObject({ draft: 2, dirty: true, state: "failed" });
+    expect(workflow.snapshot().wheelEditor).toMatchObject({ draft: 1, dirty: false, state: "synced" });
     expect(device.calls.map(call => call.op)).toEqual(["wheel_configure", "status"]);
     await workflow.disconnect();
   });

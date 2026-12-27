@@ -11,6 +11,18 @@ const render = (status: KnobTelemetry | null, disabled = false) => renderToStati
 );
 
 describe("齿槽补偿", () => {
+  it("describes the G431 built-in map without offering an unsupported calibration", () => {
+    const sample = structuredClone(v22) as KnobTelemetry;
+    sample.firmware = "stm32g431-g2208-v1";
+    delete sample.cogging;
+    delete sample.config.cogging;
+    const html = render(sample);
+    expect(html).toContain("内置补偿表");
+    expect(html).not.toContain("请升级");
+    expect(html).not.toContain("<input");
+    expect(html).not.toContain("空载标定");
+  });
+
   it("renders the accepted map and mA editor independently of the last attempt and motor limit", () => {
     const sample = snapshot();
     const html = render(sample);
@@ -22,7 +34,7 @@ describe("齿槽补偿", () => {
     expect(html).toContain("正转降低 39.1%");
     expect(html).toMatch(/id="knob-cogging-gain"[^>]*value="0.5"/);
     expect(html).toMatch(/id="knob-cogging-limit"[^>]*max="100"[^>]*value="30"/);
-    expect(html).toContain("0.8 倍");
+    expect(html).not.toContain("0.8 倍");
     expect(html).toContain("全部 17 个");
     expect(html).toContain("16 · Frictionless");
     expect(html).not.toContain("标定失败");

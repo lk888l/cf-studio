@@ -33,14 +33,26 @@ pub fn list_serial_ports() -> Result<Vec<SerialPortOption>, String> {
         .into_iter()
         .map(|port| {
             let (port_type, vid, pid, manufacturer, product, serial_number) = match port.port_type {
-                serialport::SerialPortType::UsbPort(info) => (
-                    "usb".to_owned(),
-                    Some(info.vid),
-                    Some(info.pid),
-                    info.manufacturer,
-                    info.product,
-                    info.serial_number,
-                ),
+                serialport::SerialPortType::UsbPort(info) => {
+                    // Shared prototype IDs need the product name from the
+                    // composite USB device, not the generic CDC port label.
+                    #[cfg(target_os = "windows")]
+                    let product = if (info.vid, info.pid) == (0x1209, 0x0001) {
+                        serial_windows::usb_bus_product(&info).or(info.product)
+                    } else {
+                        info.product
+                    };
+                    #[cfg(not(target_os = "windows"))]
+                    let product = info.product;
+                    (
+                        "usb".to_owned(),
+                        Some(info.vid),
+                        Some(info.pid),
+                        info.manufacturer,
+                        product,
+                        info.serial_number,
+                    )
+                }
                 serialport::SerialPortType::BluetoothPort => {
                     ("bluetooth".to_owned(), None, None, None, None, None)
                 }

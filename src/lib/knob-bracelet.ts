@@ -188,7 +188,7 @@ export interface BraceletMessage {
 
 /** Only the display data travels to the second window. Positions are in bead spacings. */
 export interface BraceletFrame {
-  state: KnobState | "preview" | "snapshot";
+  state: KnobState | "preview";
   origin: string;
   count: number;
   pitch: number;
@@ -216,6 +216,7 @@ export function braceletPreview(angle: number, width = defaultPitch): BraceletFr
 }
 
 export function braceletFrame(sample: KnobTelemetry, connected: boolean, epoch: number): BraceletFrame {
+  if (!connected) return braceletPreview(0);
   const { state, config, angle, velocity, position, sub_position } = sample;
   const { mode } = config;
   // ReferenceHaptics counts down on positive rotation. Frictionless (16)
@@ -234,7 +235,7 @@ export function braceletFrame(sample: KnobTelemetry, connected: boolean, epoch: 
     ? step + (reference ? -offset : offset)
     : angle / turn * count;
   return {
-    state: connected ? state : "snapshot",
+    state,
     origin: [epoch, state, mode, pitch, ...bounds].join("/"),
     count, pitch, position, step, rotation, angle, velocity, paused: !!sample.haptic_paused,
   };

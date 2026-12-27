@@ -1,7 +1,7 @@
 import { ChevronDown, CircleCheck, Waves } from "lucide-react";
 import { useState } from "react";
 import {
-  coggingModeCount, knobMessages, knobModeOptions, validateKnobCogging, type KnobCoggingConfig, type KnobTelemetry,
+  coggingModeCount, isG431Knob, knobMessages, knobModeOptions, validateKnobCogging, type KnobCoggingConfig, type KnobTelemetry,
 } from "../../lib/knob";
 import { KnobNumberInput } from "./KnobNumberInput";
 import "./KnobCoggingControl.css";
@@ -41,15 +41,17 @@ const display = (value: number) => Number(value.toPrecision(7));
 export function KnobCoggingControl({ status, draft, disabled, calibrationBlock, onEdit, onCommit, onCalibrate, onStop }: Props) {
   const table = status?.cogging;
   const device = status?.config.cogging;
+  const builtIn = isG431Knob(status) && !table && !device;
   if (!status || !draft || !table || !device) return <details className="knob-cogging" aria-label="齿槽补偿">
     <summary className="cogging-title">
       <h3><Waves size={17} />齿槽补偿</h3>
-      <span className="cogging-actual">{status ? "当前固件未提供" : "未连接"}</span>
+      <span className="cogging-actual">{builtIn ? "内置补偿表" : status ? "当前固件未提供" : "未连接"}</span>
       <ChevronDown size={15} className="cogging-chevron" />
     </summary>
     <div className="cogging-body">
       <p className="knob-caption">
-        {status ? "当前固件未提供齿槽补偿，请升级至支持此功能的固件。" : "齿槽补偿 · 连接后读取补偿表和参数。"}
+        {builtIn ? "STM32G431 固件内置 G2208 齿槽补偿表，安装标定匹配时自动使用。可在模拟零摩擦模式下查看角度补偿状态。"
+          : status ? "当前固件未提供齿槽补偿，请升级至支持此功能的固件。" : "齿槽补偿 · 连接后读取补偿表和参数。"}
       </p>
     </div>
   </details>;
@@ -94,11 +96,9 @@ export function KnobCoggingControl({ status, draft, disabled, calibrationBlock, 
       <div>
         <div className="cogging-gain">
           <label htmlFor="knob-cogging-gain">补偿增益</label>
-          {[0.5, 0.8].map(gain => <button type="button" key={gain} disabled={locked}
-            aria-pressed={Math.fround(draft.gain) === Math.fround(gain)} onClick={() => apply({ gain })}>{gain} 倍</button>)}
         </div>
         <div className="cogging-slider">
-          <input aria-label="补偿增益滑块" type="range" disabled={locked} min={0} max={1} step={0.01}
+          <input aria-label="补偿增益滑块" type="range" autoComplete="off" disabled={locked} min={0} max={1} step={0.01}
             value={Number.isFinite(draft.gain) ? draft.gain : device.gain}
             onChange={e => apply({ gain: Number(e.target.value) }, 150)} />
           <KnobNumberInput id="knob-cogging-gain" aria-label="补偿增益" disabled={locked} min={0} max={1} step={0.01}
@@ -115,7 +115,7 @@ export function KnobCoggingControl({ status, draft, disabled, calibrationBlock, 
       </label>
     </div>
     {error ? <p className="knob-validation" role="alert">{error}</p>
-      : <p className="knob-caption">调整后实时写入。要在重启后保留，请停机并点击「保存到设备 NVS」。</p>}
+      : <p className="knob-caption">调整后实时写入。要在重启后保留，请停机并点击「保存到设备」。</p>}
     <details className="cogging-scope">
       <summary>适用模式<span>{selected === modes.length ? `全部 ${selected} 个` : `已选 ${selected} / ${modes.length}`}</span><ChevronDown size={15} /></summary>
       <div className="cogging-choices">
@@ -149,7 +149,7 @@ export function KnobCoggingControl({ status, draft, disabled, calibrationBlock, 
       <details className="cogging-table" open={!table.valid}>
         <summary>补偿表与空载标定<span>{table.valid && `原表峰值 ${(table.peak * 1000).toFixed(1)} mA`}</span><ChevronDown size={15} /></summary>
         {table.valid && table.speed_rms_off.every(v => v > 0) && <p className="knob-caption">
-          标定时以 0.5 倍、30 mA 验证，速度误差 RMS
+          标定验证结果，速度误差 RMS
           {table.speed_rms_off.map((off, i) => ` ${i === 0 ? "正转" : "反转"}降低 ${(100 * (1 - table.speed_rms_on[i]! / off)).toFixed(1)}%`).join("，")}。
         </p>}
         {report && <CalibrateButton key={blocked ?? "ready"} blocked={blocked} onCalibrate={onCalibrate} />}

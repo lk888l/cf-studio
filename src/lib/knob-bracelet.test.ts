@@ -94,12 +94,12 @@ describe("SmartKnob bracelet", () => {
   it("never replays motion on opening, reconnecting, zeroing, mode or geometry changes", () => {
     const start = braceletFrame(sample(27), true, 1);
     const data = sample(0);
-    const snapshot = braceletFrame(data, false, 1);
-    expect(snapshot.state).toBe("snapshot");
+    const offline = braceletFrame(sample(21), false, 1);
+    expect(offline).toEqual(braceletPreview(0));
     expect(braceletDelta(null, start)).toBe(0);
     expect(braceletDelta(braceletPreview(0), start)).toBe(0);
-    expect(braceletDelta(start, snapshot)).toBe(0);
-    expect(braceletDelta(snapshot, start)).toBe(0);
+    expect(braceletDelta(start, offline)).toBe(0);
+    expect(braceletDelta(offline, start)).toBe(0);
     expect(braceletDelta(start, braceletFrame(data, true, 2))).toBe(0);
     expect(braceletDelta(start, braceletFrame(sample(0, 0, 12), true, 1))).toBe(0);
     data.config.width = turn / 12;

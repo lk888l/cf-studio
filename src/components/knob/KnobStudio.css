@@ -28,6 +28,7 @@
 .knob-dial { max-width: 350px; margin: 12px auto; filter: drop-shadow(0 16px 18px #19283320); }
 .knob-dial svg { width: 100%; display: block; }
 .knob-dial__number { font-size: 58px; font-weight: 450; fill: #eef4f5; font-variant-numeric: tabular-nums; }
+.knob-dial__number.is-speed { font-size: 46px; }
 .knob-dial__label { font-size: 12px; fill: #a8c0cd; letter-spacing: .12em; }
 .knob-preview { display: flex; align-items: center; gap: 15px; max-width: 330px; margin: 0 auto 18px; font-size: 12px; opacity: .75; }
 .knob-preview input { flex: 1; min-width: 80px; accent-color: #319b84; }

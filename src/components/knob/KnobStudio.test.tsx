@@ -6,7 +6,7 @@ import recordedV20 from "../../lib/__fixtures__/knob-v20-status.json";
 import recordedV22 from "../../lib/__fixtures__/knob-v22-status.json";
 import recordedReference from "../../lib/__fixtures__/knob-reference-modes-status.json";
 import { validateKnobReferenceConfig, type KnobReferenceModeConfig, type KnobTelemetry } from "../../lib/knob";
-import { createKnobEditor, knobEditorConflict, knobEditorDirty, knobReferenceApplyBlocked, KnobDetentLimitsNote, KnobObserverReadout, KnobFaultAlert, KnobFrictionlessState, KnobModePicker, KnobOwnershipNote, KnobPwmDiagnostics, KnobReferenceEditor, KnobStudio, KnobTimingDiagnostics, KnobVoltageReadout, parseKnobMagneticPositions, reconcileKnobEditor, replaceKnobReferenceDraft, sameKnobConfig } from "./KnobStudio";
+import { createKnobEditor, knobEditorConflict, knobEditorDirty, knobReferenceApplyBlocked, KnobDetentLimitsNote, KnobDial, KnobObserverReadout, KnobFaultAlert, KnobFrictionlessState, KnobModePicker, KnobOwnershipNote, KnobPwmDiagnostics, KnobReferenceEditor, KnobStudio, KnobTimingDiagnostics, KnobVoltageReadout, parseKnobMagneticPositions, reconcileKnobEditor, replaceKnobReferenceDraft, sameKnobConfig } from "./KnobStudio";
 
 const fixture = (raw: unknown): KnobTelemetry => structuredClone(raw) as KnobTelemetry;
 
@@ -146,10 +146,13 @@ describe("SmartKnob latched fault", () => {
 });
 
 describe("SmartKnob automatic voltage UI", () => {
-  it("removes the voltage limit editor from the complete settings form", () => {
+  it("renders no motor configuration or electrical defaults until a device replies", () => {
     const html = renderToStaticMarkup(<KnobStudio onBack={() => undefined} />);
-    expect(html).toContain("运行电流上限");
-    expect(html).toContain("电流环 Kp");
+    expect(html).toContain("连接后从设备读取运动参数");
+    expect(html).not.toContain("运行电流上限");
+    expect(html).not.toContain("电流环 Kp");
+    expect(html).not.toContain("knob-current_limit");
+    expect(html).not.toContain("knob-presets");
     expect(html).not.toContain("设定电压上限");
     expect(html).not.toContain("可设置的电压上限");
     expect(html).not.toContain("NaN");
@@ -269,7 +272,8 @@ describe("SmartKnob editable reference modes", () => {
   it("shows editable bounded geometry and gains with explicit local default restoration", () => {
     const html = renderEditor(12, reference);
     for (const label of ["参考档位间距", "初始逻辑档位", "最小逻辑档位", "最大逻辑档位", "档位增益", "速度阻尼增益", "端点增益", "输出倍率", "点击脉冲电流"]) expect(html).toContain(`aria-label="${label}"`);
-    expect(html).toContain('aria-label="参考档位间距" min="1" max="180" step="1" type="number" value="10"');
+    expect(html).toMatch(/aria-label="参考档位间距" min="1" max="180" step="1" type="number"[^>]*value="10"/);
+    expect(html).toContain('autoComplete="off"');
     expect(html).toContain("恢复当前模式默认参数");
     expect(html).toContain("恢复默认只修改当前草稿");
     expect(html).toContain("0.45 A 上限");
@@ -347,7 +351,7 @@ describe("SmartKnob device-owned modes and configuration", () => {
     const html = renderToStaticMarkup(<KnobModePicker status={sample} mode={16} disabled={false} onChange={() => undefined} />);
     expect(html.match(/<option /g)).toHaveLength(17);
     expect(html).toContain('value="16" selected=""');
-    expect(html).toContain("Frictionless");
+    expect(html).toContain("Frictionless · 模拟零摩擦");
     expect(html).toContain("选择即切换");
     const next = { ...sample, mode_count: 18, modes: [...sample.modes!, "Future device mode"] };
     expect(renderToStaticMarkup(<KnobModePicker status={next} mode={17} disabled={false} onChange={() => undefined} />)).toContain("Future device mode");
@@ -397,6 +401,34 @@ describe("SmartKnob device-owned modes and configuration", () => {
     expect(renderToStaticMarkup(<KnobOwnershipNote status={null} />)).toContain("以设备报告为准");
   });
 
+  it("shows signed measured speed and the reported phase instead of detents in mode 16", () => {
+    const status = fixture(recordedV22);
+    status.config.mode = 16;
+    status.state = "active";
+    status.haptic_paused = false;
+    status.velocity = -0.346;
+    status.frictionless = { phase: 3, reference: 0.42, correction: 0, feedforward: 0 };
+    const render = (connected = true) => renderToStaticMarkup(<KnobDial angle={0} position={12} name="Frictionless" width={0.1} connected={connected} status={status} />);
+    expect(render()).toContain("让步，旋转速度 -0.35 rad/s");
+    expect(render()).not.toContain("<line");
+    expect(render(false)).toContain("界面预览");
+    expect(render(false)).not.toContain("-0.35");
+    expect(render(false)).not.toContain("让步");
+    status.velocity = 0.314;
+    status.frictionless.phase = 2;
+    expect(render()).toContain("速度保持，旋转速度 +0.31 rad/s");
+    status.velocity = -0.0001;
+    status.frictionless.phase = 0;
+    expect(render()).toContain("静止，旋转速度 0.00 rad/s");
+    status.haptic_paused = true;
+    expect(render()).toContain("高速暂停");
+    status.state = "idle";
+    expect(render()).toContain("已停机");
+    status.config.mode = 1;
+    expect(render()).toContain("档位 12");
+    expect(render()).toContain("<line");
+    expect(render()).not.toContain("rad/s");
+  });
   it("renders device frictionless hold telemetry only for the active mode", () => {
     const sample = fixture(recordedReference);
     const holding = { ...sample, config: { ...sample.config, mode: 16 }, frictionless: { phase: 2, reference: 10.1, correction: 0.012, feedforward: 0.025, angle_compensation: false } };
@@ -405,6 +437,12 @@ describe("SmartKnob device-owned modes and configuration", () => {
     expect(html).toContain("10.100 rad/s");
     expect(html).toContain("0.0120 A");
     expect(html).toContain("0.0250 A");
+    expect(html).toContain("未介入");
+    const g431 = { ...holding, firmware: "stm32g431-g2208-v1", frictionless: { ...holding.frictionless, phase: 3, angle_compensation: true } };
+    const yielding = renderToStaticMarkup(<KnobFrictionlessState status={g431} />);
+    expect(yielding).toContain("让步");
+    expect(yielding).toContain("补偿中");
+    expect(renderToStaticMarkup(<KnobOwnershipNote status={g431} />)).not.toContain("ESP32");
     expect(html).toContain("本模式不产生点击脉冲");
     expect(renderToStaticMarkup(<KnobFrictionlessState status={sample} />)).toBe("");
   });

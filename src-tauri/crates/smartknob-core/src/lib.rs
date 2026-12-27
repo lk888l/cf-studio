@@ -110,14 +110,14 @@ mod tests {
     #[test]
     fn detent_limits_do_not_replace_configured_values() {
         let mut wire = base_packet();
+        let original = parse_knob_telemetry(wire.clone()).unwrap().telemetry.config;
         wire["detent_limits"] = json!({
             "speed": 26.5, "current_limit": 0.35, "strength_limit": 24, "damping_floor": 0.015
         });
         let sample = parse_knob_telemetry(wire.clone()).unwrap().telemetry;
         let limits = sample.detent_limits.unwrap();
         assert_eq!(limits.current_limit, 0.35);
-        assert_eq!(sample.config.current_limit, 0.8);
-        assert_eq!(sample.config.strength, 10.0);
+        assert_eq!(sample.config, original);
         assert_eq!(limits.spring_limit, None);
         wire["detent_limits"]["spring_limit"] = json!(0.33);
         wire["detent_limits"]["reversal_speed"] = json!(5.3);
@@ -263,8 +263,45 @@ mod tests {
         }
     }
 
+    #[test]
+    fn g431_writes_only_changed_fields_and_accepts_device_preset_names() {
+        let mut wire = parse_json(V22_STATUS);
+        wire["firmware"] = json!("stm32g431-g2208-v1");
+        wire["motion_presets"] = json!(["细分", "自定义 A"]);
+        let parsed = parse_knob_telemetry(wire.clone()).unwrap();
+        let sample = &parsed.telemetry;
+        assert_eq!(sample.motion_presets.as_ref().unwrap()[1], "自定义 A");
+        let payload =
+            |c: &KnobConfig| knob_configure_payload(c, sample, &parsed.wire_config).unwrap();
+        let mut draft = knob_editable_config(&sample.config);
+        assert_eq!(payload(&draft), json!({}));
+        draft.mode = if draft.mode == 1 { 2 } else { 1 };
+        assert_eq!(payload(&draft), json!({"mode": draft.mode}));
+        draft.mode = sample.config.mode;
+        draft.current_limit = sample.config.current_limit * 0.9;
+        assert_eq!(
+            payload(&draft),
+            json!({"current_limit":draft.current_limit})
+        );
+        draft.current_limit = sample.config.current_limit;
+        draft.frictionless.as_mut().unwrap().scale = 0.284;
+        let mut expected = wire["config"]["frictionless"].clone();
+        expected["scale"] = json!(0.284);
+        assert_eq!(payload(&draft), json!({"frictionless":expected}));
+        for invalid in [
+            json!([""]),
+            json!(["A", " A "]),
+            json!(["a\nb"]),
+            json!(["x".repeat(97)]),
+            json!([22]),
+        ] {
+            wire["motion_presets"] = invalid;
+            assert!(parse_knob_telemetry(wire.clone()).is_err());
+        }
+    }
+
     fn base_packet() -> Value {
-        let mut cfg = serde_json::to_value(default_knob_config()).unwrap();
+        let mut cfg = parse_json(V5_STATUS)["config"].clone();
         cfg["voltage_limit"] = json!(2.35);
         cfg["strength"] = json!(10);
         json!({
@@ -845,7 +882,13 @@ mod tests {
 
     #[test]
     fn detent_peak_and_magnet_status_decoding() {
-        let mut cfg = default_knob_config();
+        let mut cfg = parse_knob_telemetry(base_packet())
+            .unwrap()
+            .telemetry
+            .config;
+        cfg.mode = 1;
+        cfg.width = PI / 18.0;
+        cfg.snap = 0.55;
         cfg.strength = 5.0;
         cfg.current_limit = 4.5;
         let peak = knob_detent_peak(&cfg, "smart_knob").unwrap();
@@ -961,8 +1004,7 @@ mod tests {
             Ok(self.sample.clone())
         }
 
-        fn calibrate(&mut self, options: KnobCalibrationOptions) -> Result<KnobTelemetry, String> {
-            validate_calibration_options(&options)?;
+        fn calibrate(&mut self) -> Result<KnobTelemetry, String> {
             self.calls.push("calibrate".into());
             self.calibrating = true;
             self.sample.state = KnobRunState::Offsets;

@@ -109,17 +109,17 @@ const productItems: ProductCardItem[] = [
     id: "knob",
     category: "workbench",
     className: "product-card--knob",
-    model: "ESP32-S3 · HAPTIC",
+    model: "ESP32-S3 / STM32G431",
     availability: "FOC 力反馈 · USB",
     title: "智能旋钮",
-    description: "档位、回中、参考预设与无摩擦保持由 ESP32 独立运行，断开后保持当前状态。",
+    description: "通过 USB 调整档位、回中和模拟零摩擦手感，查看转速与电流。触觉控制在旋钮上独立运行。",
     features: [
       { icon: <SlidersHorizontal size={14} />, label: "多模式手感" },
       { icon: <Activity size={14} />, label: "电流跟踪" },
       { icon: <Cpu size={14} />, label: "MT6701 / DRV8316" },
     ],
     actionLabel: "进入旋钮工作台",
-    keywords: "knob smartknob esp32-s3 haptic foc 22008 mt6701 drv8316 智能旋钮 力反馈",
+    keywords: "knob smartknob esp32-s3 stm32g431 g431 haptic foc 22008 g2208 mt6701 drv8316 frictionless 智能旋钮 力反馈 模拟零摩擦 无摩擦",
     visual: (
       <svg viewBox="0 0 520 300" aria-hidden="true">
         <ellipse cx="260" cy="259" rx="112" ry="15" fill="#264d4b" opacity=".12" />

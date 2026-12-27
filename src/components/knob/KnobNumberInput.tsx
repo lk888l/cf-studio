@@ -10,7 +10,7 @@ export function KnobNumberInput({ value, onChange, onCommit, onSubmit, ...props 
   const [text, setText] = useState(display);
   const focused = useRef(false), stepping = useRef(false);
   useEffect(() => { if (!focused.current) setText(display); }, [display]);
-  return <input {...props} type="number" value={text}
+  return <input {...props} type="number" autoComplete="off" value={text}
     onFocus={() => { focused.current = true; }}
     onBlur={() => { focused.current = false; stepping.current = false; onCommit?.(); setText(display); }}
     onKeyDown={event => {

@@ -7,4 +7,7 @@ description = "Safe Windows serial queue configuration for desktop USB clients"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 serialport = { version = "4", default-features = false }
-windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Devices_Communication"] }
+windows-sys = { version = "0.101", features = [
+    "Win32_Foundation", "Win32_Devices_Communication",
+    "Win32_Devices_DeviceAndDriverInstallation", "Win32_Devices_Properties",
+] }

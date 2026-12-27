@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "
 import { ConfirmDialog } from "../ConfirmDialog";
 import { LiquidGlass } from "../LiquidGlass";
 import { isTauriRuntime } from "../../lib/device";
-import { knobGateway, knobMessages, knobPortLabel, knobWheelCapability, validateKnobWheelGain, knobCurrentLimitMax, knobStrengthMax, knobDetentPeak, knobMagnetStatus, knobTrackingHint, knobModeCount, knobModeOptions, knobModeName, knobReferenceChanged, maxKnobCurrent, maxKnobStrength, validateKnobConfig, type KnobConfig, type KnobFrictionlessConfig, type KnobReferenceModeConfig, type KnobOp, type KnobTelemetry } from "../../lib/knob";
+import { isG431Knob, knobGateway, knobMessages, knobPortLabel, knobWheelCapability, validateKnobWheelGain, knobCurrentLimitMax, knobStrengthMax, knobDetentPeak, knobMagnetStatus, knobTrackingHint, knobModeCount, knobModeOptions, knobModeName, knobReferenceChanged, maxKnobCurrent, maxKnobStrength, validateKnobConfig, type KnobConfig, type KnobFrictionlessConfig, type KnobReferenceModeConfig, type KnobOp, type KnobTelemetry } from "../../lib/knob";
 import { KnobWorkflow, selectKnobPort, type KnobField as FieldKey, type KnobWheelEditor } from "../../lib/knob-workflow";
 export { createKnobEditor, knobEditorConflict, knobEditorDirty, reconcileKnobEditor, sameKnobConfig } from "../../lib/knob-workflow";
 import { KnobNumberInput } from "./KnobNumberInput";
@@ -50,15 +50,6 @@ const fields: { key: FieldKey; label: string; unit: string; min: number; max?: n
   { key: "current_kp", label: "电流环 Kp", unit: "V/A", min: 0, max: 20, step: 0.1, electrical: true },
   { key: "current_ki", label: "电流环 Ki", unit: "V/(A·s)", min: 0, max: 1000, step: 1, electrical: true },
 ];
-const clear36 = { name: "清晰 36 档", mode: 1, width: Math.PI / 18, strength: 20, damping: 0.003, snap: 0.55 };
-const presets = [
-  clear36,
-  { name: "清晰 12 档", mode: 1, width: Math.PI / 6, strength: 5, damping: 0.003, snap: 0.55 },
-  { name: "轻盈 24 档", mode: 1, width: Math.PI / 12, strength: 0.8, damping: 0.003, snap: 0.55 },
-  { name: "细腻 48 档", mode: 1, width: Math.PI / 24, strength: 1.5, damping: 0.003, snap: 0.55 },
-  { name: "音量旋钮", mode: 2, width: Math.PI / 18, strength: 10, damping: 0.003, snap: 0.55 },
-  { name: "弹簧回中", mode: 3, width: Math.PI / 12, strength: 0.3, damping: 0.04, snap: 0.55 },
-];
 export function KnobObserverReadout({ status }: { status: KnobTelemetry }) {
   const obs = status.current_observer;
   if (!obs) return null;
@@ -90,20 +81,41 @@ export function KnobDetentLimitsNote({ status }: { status: KnobTelemetry }) {
   const damping = Math.max(applied.damping, limits.damping_floor) * scale;
   return <p className="knob-caption">普通档位当前强度 {strength.toFixed(1)} A/rad，阻尼 {damping.toFixed(3)} A/(rad/s)，电流上限 {limits.current_limit.toFixed(3)} A。{limits.spring_limit !== undefined ? <>弹力电流上限 {(limits.spring_limit * scale).toFixed(3)} A。快转或反复换向时自动调节，行程端点单独计算。</> : "快转时固件会限制输出，减速后自动恢复。行程端点单独计算。"}</p>;
 }
-function Dial({ angle, position, name, width, connected, snapshot }: { angle: number; position: number; name: string; width?: number; connected: boolean; snapshot: boolean }) {
+function frictionlessPhase(phase: number) {
+  return ["静止", "诊断观察", "速度保持", "让步", "起拨获取"][phase] ?? `阶段 ${phase}`;
+}
+function signedReading(value: number, decimals: number) {
+  const rounded = value.toFixed(decimals);
+  if (Number(rounded) === 0) return (0).toFixed(decimals);
+  return value > 0 ? `+${rounded}` : rounded;
+}
+function dialTitle(status: KnobTelemetry | null, name: string) {
+  if (!status) return "界面预览";
+  if (status.config.mode !== 16 || !status.frictionless) return name.length > 27 ? `${name.slice(0, 26)}…` : name;
+  if (status.state !== "active") return states[status.state] ?? status.state;
+  return status.haptic_paused ? "高速暂停" : frictionlessPhase(status.frictionless.phase);
+}
+export function KnobDial({ angle, position, name, width, connected, status }: {
+  angle: number; position: number; name: string; width?: number; connected: boolean; status: KnobTelemetry | null;
+}) {
   // Only the applied mode's reported geometry describes the live dial.
-  const ticks = width !== undefined && Number.isFinite(width) && width > 0 ? Math.min(120, Math.max(2, Math.round(2 * Math.PI / width))) : 0;
+  const sample = connected ? status : null;
+  const hold = sample?.config.mode === 16 ? sample.frictionless : undefined;
+  const ticks = sample && !hold && width !== undefined && Number.isFinite(width) && width > 0 ? Math.min(120, Math.max(2, Math.round(2 * Math.PI / width))) : 0;
+  const speed = hold && sample ? signedReading(sample.velocity, 2) : null;
+  const title = dialTitle(sample, name);
+  const description = !sample ? "界面预览" : speed === null ? `档位 ${position}` : `${title}，旋转速度 ${speed} rad/s`;
   return <div className="knob-dial">
-    <svg viewBox="0 0 360 360" role="img" aria-label={`旋钮角度 ${(angle * 180 / Math.PI).toFixed(1)} 度，档位 ${position}`}>
+    <svg viewBox="0 0 360 360" role="img" aria-label={`旋钮角度 ${(angle * 180 / Math.PI).toFixed(1)} 度，${description}`}>
       <defs><radialGradient id="knob-surface"><stop stopColor="#425767" /><stop offset="1" stopColor="#192833" /></radialGradient></defs>
       <circle cx="180" cy="180" r="160" fill="none" stroke="currentColor" strokeOpacity=".1" />
       {Array.from({ length: ticks }, (_, i) => <line key={i} x1="180" y1="20" x2="180" y2={i % 3 === 0 ? 33 : 28} transform={`rotate(${i * 360 / ticks} 180 180)`} stroke="currentColor" strokeOpacity=".4" strokeWidth="2" />)}
       <circle cx="180" cy="180" r="137" fill="url(#knob-surface)" stroke="#6b8494" strokeWidth="2" />
       <circle cx="180" cy="180" r="126" fill="none" stroke="#526977" strokeOpacity=".4" />
       <g transform={`rotate(${angle * 180 / Math.PI} 180 180)`}><path d="M180 58v21" stroke="#9ce8d4" strokeWidth="7" strokeLinecap="round" /></g>
-      <text x="180" y="154" textAnchor="middle" className="knob-dial__label">{name.length > 27 ? `${name.slice(0, 26)}…` : name}</text>
-      <text x="180" y="205" textAnchor="middle" className="knob-dial__number">{position.toString().padStart(2, "0")}</text>
-      <text x="180" y="237" textAnchor="middle" className="knob-dial__label">{connected ? "实时反馈" : snapshot ? "上次快照" : "界面预览"}</text>
+      <text x="180" y={hold ? 142 : 154} textAnchor="middle" className="knob-dial__label">{title}</text>
+      <text x="180" y="205" textAnchor="middle" className={hold ? "knob-dial__number is-speed" : "knob-dial__number"}>{!sample ? `${(angle * 180 / Math.PI).toFixed(0)}°` : speed ?? position.toString().padStart(2, "0")}</text>
+      <text x="180" y="237" textAnchor="middle" className="knob-dial__label">{hold ? "rad/s" : sample ? "实时反馈" : "预览角度"}</text>
     </svg>
   </div>;
 }
@@ -133,7 +145,7 @@ export function KnobWheelControl({ status, connected, busy, editor, onToggle, on
     ? `触控板逻辑 Y 单位/圈：${wheel.touchpad_units_per_turn === undefined ? "未上报" : format(wheel.touchpad_units_per_turn)}（4320 × 倍率；触控面高度 4095）。`
     : capability ? `有效传统刻度/圈：${format(wheel.steps_per_turn)}（36 × 倍率）。`
     : enabled && wheel.ready ? `每圈 ${format(wheel.steps_per_turn)} 个传统刻度（有效值）。` : null;
-  const stateText = !connected ? "未连接 · 草稿不代表设备当前值"
+  const stateText = !connected ? "未连接 · 等待读取设备倍率"
     : editor.state === "pending" ? "正在应用 · 等待设备确认"
     : editor.state === "failed" ? "应用未确认 · 保留输入，不自动重试"
     : editor.dirty ? "待提交草稿 · 尚未应用（按 Enter 或点右侧应用）"
@@ -256,36 +268,37 @@ export function KnobReferenceEditor({ mode, config, disabled, canRestore, curren
     <label className="knob-reference-bounded"><input type="checkbox" aria-label="启用行程边界" checked={config.bounded} disabled={disabled} onChange={event => { onChange({ ...config, bounded: event.target.checked }); onCommit?.(); }} />启用行程边界<span>{config.bounded ? "限制在最小与最大逻辑档位之间" : "允许连续旋转"}</span></label>
     {version === 2 && <label className="knob-reference-bounded"><input type="checkbox" aria-label="启用切档点击" checked={config.click_enabled === true} disabled={disabled} onChange={event => { onChange({ ...config, click_enabled: event.target.checked }); onCommit?.(); }} />启用切档点击<span>可选的短促反馈，关闭后保留点击电流设置</span></label>}
     <div className="knob-fields">{(version === 2 ? referenceV2Fields : referenceFields).filter(field => (!field.boundedOnly || config.bounded) && (!field.ordinaryOnly || mode !== 14)).map(field => <label key={field.key} htmlFor={`knob-reference-${mode}-${field.key}`}>{field.label}<div><KnobNumberInput id={`knob-reference-${mode}-${field.key}`}  aria-label={field.label} min={field.min} max={field.max} step={field.step} disabled={disabled || (version === 2 && field.key === "click" && !config.click_enabled)} value={Number.isFinite(config[field.key]) ? Number(((config[field.key] ?? Number.NaN) * (field.key === "width" ? 180 / Math.PI : 1)).toPrecision(7)) : Number.NaN} onChange={value => update(field.key, value * (field.key === "width" ? Math.PI / 180 : 1))} onCommit={onCommit} /><span>{field.unit}</span></div></label>)}</div>
-    {mode === 14 && <label className="knob-magnetic-list">磁吸逻辑档位<input aria-label="磁吸逻辑档位" type="text" value={magneticText} placeholder="例如 2, 10, 21, 22" disabled={disabled} onFocus={() => { magneticFocused.current = true; }} onBlur={() => { magneticFocused.current = false; onCommit?.(); }} onKeyDown={event => { if (event.key === "Enter") onCommit?.(); }} onChange={event => { setMagneticText(event.target.value); onChange({ ...config, magnetic_positions: parseKnobMagneticPositions(event.target.value) }); }} /><span className="knob-caption">用逗号或空格分隔，最多 8 个不重复整数；留空表示不设置磁吸档位。启用边界时须位于行程内。</span></label>}
-    <p className="knob-caption">{version === 2 ? "档位采用与原档位一致的弹力和阻尼计算，每个模式独立调节。端点力度与端点阻尼仅作用于行程边界；输出倍率同时缩放弹力和阻尼，默认 1。点击可单独开启，磁吸模式只在进入吸附档位时点击。最终输出受运行电流上限和设备保护约束。" : `旧版参考算法：档位、速度阻尼与端点增益由输出倍率缩放；摩擦补偿与点击脉冲直接使用安培。${currentLimit !== undefined ? `参考模式最终目标电流还受 ${currentLimit.toFixed(2)} A 上限和运行电流上限约束。` : ""}`}初始逻辑档位用于模式启动、切换与位置归零。</p>
+    {mode === 14 && <label className="knob-magnetic-list">磁吸逻辑档位<input aria-label="磁吸逻辑档位" type="text" value={magneticText} autoComplete="off" placeholder="输入要吸附的档位" disabled={disabled} onFocus={() => { magneticFocused.current = true; }} onBlur={() => { magneticFocused.current = false; onCommit?.(); }} onKeyDown={event => { if (event.key === "Enter") onCommit?.(); }} onChange={event => { setMagneticText(event.target.value); onChange({ ...config, magnetic_positions: parseKnobMagneticPositions(event.target.value) }); }} /><span className="knob-caption">用逗号或空格分隔，最多 8 个不重复整数；留空表示不设置磁吸档位。启用边界时须位于行程内。</span></label>}
+    <p className="knob-caption">{version === 2 ? "档位采用与原档位一致的弹力和阻尼计算，每个模式独立调节。端点力度与端点阻尼仅作用于行程边界；输出倍率同时缩放弹力和阻尼。点击可单独开启，磁吸模式只在进入吸附档位时点击。最终输出受运行电流上限和设备保护约束。" : `旧版参考算法：档位、速度阻尼与端点增益由输出倍率缩放；摩擦补偿与点击脉冲直接使用安培。${currentLimit !== undefined ? `参考模式最终目标电流还受 ${currentLimit.toFixed(2)} A 上限和运行电流上限约束。` : ""}`}初始逻辑档位用于模式启动、切换与位置归零。</p>
   </section>;
 }
 export function KnobOwnershipNote({ status }: { status: KnobTelemetry | null }) {
   return <p className="knob-caption knob-ownership">{status?.host_lease_ms === 0
-    ? "ESP32 独立运行触觉、电流环与保护。断开连接、返回产品库或退出软件只释放串口，设备继续保持当前运行状态；停止请点击「停止力反馈」。重新上电仍为停机。"
+    ? "旋钮独立运行触觉、电流环与保护。断开连接、返回产品库或退出软件只释放串口，设备继续保持当前运行状态。要停机请点击「停止力反馈」。重新上电仍为停机。"
     : status?.host_lease_ms !== undefined
-      ? `触觉控制在 ESP32 中运行。此设备启用了 ${status.host_lease_ms} ms 通讯租约，断开后由固件按租约停机；连接只读取状态，启动和停止需明确操作。`
-      : "触觉控制在 ESP32 中运行，上位机负责配置和监测。连接只读取状态；断开后的运行策略以设备报告为准。"}</p>;
+      ? `此设备启用了 ${status.host_lease_ms} ms 通讯租约，断开后由固件按租约停机。连接只读取状态，启动和停止需明确操作。`
+      : "旋钮独立运行触觉控制，上位机负责配置和监测。连接只读取状态，断开后的运行策略以设备报告为准。"}</p>;
 }
 export function KnobModePicker({ status, mode, disabled, onChange }: { status: KnobTelemetry | null; mode: number; disabled: boolean; onChange: (mode: number) => void }) {
   return <label className="knob-mode-picker">运行模式 · 选择即切换<select aria-label="运行模式" value={mode} disabled={disabled} onChange={event => onChange(Number(event.target.value))}>
-    {knobModeOptions(status).map(option => <option key={option.value} value={option.value}>{option.value} · {option.label}</option>)}
+    {knobModeOptions(status).map(option => <option key={option.value} value={option.value}>{option.value} · {option.label}{option.value === 16 && option.label === "Frictionless" ? " · 模拟零摩擦" : ""}</option>)}
   </select></label>;
 }
 export function KnobFrictionlessState({ status }: { status: KnobTelemetry }) {
   if (status.config.mode !== 16 || !status.frictionless) return null;
   const hold = status.frictionless;
   return <section className="knob-hold" aria-label="无摩擦保持状态"><h3>无摩擦保持 · 设备状态</h3><dl>
-    <div><dt>当前阶段</dt><dd>{["静止", "诊断观察", "速度保持", "让步", "起拨获取"][hold.phase] ?? `阶段 ${hold.phase}`}</dd></div>
+    <div><dt>当前阶段</dt><dd>{frictionlessPhase(hold.phase)}</dd></div>
     <div><dt>参考速度</dt><dd>{hold.reference.toFixed(3)} rad/s</dd></div>
     <div><dt>保持修正</dt><dd>{hold.correction.toFixed(4)} A</dd></div>
     <div><dt>平均摩擦前馈</dt><dd>{hold.feedforward.toFixed(4)} A</dd></div>
+    {hold.angle_compensation !== undefined && <div><dt>角度补偿</dt><dd>{hold.angle_compensation ? "补偿中" : "未介入"}</dd></div>}
   </dl><p className="knob-caption">起拨、保持与让步由固件计算。{status.config.cogging?.enabled && status.config.cogging.static_enabled && (status.config.cogging.mode_mask & (1 << 16)) !== 0
     ? "启用静止补偿后，停稳时可能仍有补偿电流。" : "静止时保持零 Iq 闭环。"}本模式不产生点击脉冲。</p></section>;
 }
 const frictionlessFields: { key: keyof KnobFrictionlessConfig; label: string; unit: string; max: number; step: number }[] = [
-  { key: "friction", label: "平均摩擦补偿", unit: "A", max: .8, step: .001 },
-  { key: "viscous", label: "粘性补偿", unit: "A·s/rad", max: .02, step: .00001 },
+  { key: "friction", label: "平均摩擦补偿", unit: "A", max: .8, step: .0001 },
+  { key: "viscous", label: "粘性补偿", unit: "A·s/rad", max: .02, step: .000001 },
   { key: "scale", label: "补偿倍率", unit: "×", max: 10, step: .1 },
   { key: "hold_kp", label: "速度保持 Kp", unit: "A·s/rad", max: 1, step: .001 },
   { key: "hold_ki", label: "速度保持 Ki", unit: "A/rad", max: 5, step: .001 },
@@ -293,7 +306,7 @@ const frictionlessFields: { key: keyof KnobFrictionlessConfig; label: string; un
 export function KnobStudio({ onBack, reducedMotion = false }: { onBack: () => void; reducedMotion?: boolean }) {
   const [workflow] = useState(() => new KnobWorkflow(knobGateway));
   const view = useSyncExternalStore(workflow.subscribe, workflow.snapshot, workflow.snapshot);
-  const { connected, busy, status, editor, notice, conflict } = view;
+  const { connected, busy, status, editor, electrical, notice, conflict } = view;
   const [ports, setPorts] = useState<SerialPortOption[]>([]);
   const [port, setPort] = useState("");
   const [portError, setPortError] = useState("");
@@ -312,7 +325,7 @@ export function KnobStudio({ onBack, reducedMotion = false }: { onBack: () => vo
   const pollFromBracelet = useCallback(() => {
     if (Date.now() - lastPollAt.current >= 85) pollNow();
   }, [pollNow]);
-  const draft = editor.draft;
+  const draft = editor?.draft;
   const dirty = workflow.dirty();
   const error = view.error || portError;
   const running = connected && status ? !["idle", "fault"].includes(status.state) : false;
@@ -321,11 +334,11 @@ export function KnobStudio({ onBack, reducedMotion = false }: { onBack: () => vo
   const strengthMax = knobStrengthMax(status);
   // Hidden invalid input in another mode is retained by the workflow. Validate
   // only the currently displayed mode, using device values for other records.
-  const validationConfig = { ...draft, reference_modes: editor.base.reference_modes
+  const validationConfig = draft && editor ? { ...draft, reference_modes: editor.base.reference_modes
     ? { ...editor.base.reference_modes, ...(draft.reference_modes?.[String(draft.mode)] ? { [String(draft.mode)]: draft.reference_modes[String(draft.mode)]! } : {}) }
-    : undefined };
-  const validation = validateKnobConfig(validationConfig, currentLimitMax, strengthMax, undefined, knobModeCount(status), status?.reference_config_version);
-  const referenceApplyBlocked = status !== null && knobReferenceApplyBlocked(draft, editor.base, status.state, status.live_haptics_config);
+    : undefined } : null;
+  const validation = validationConfig ? validateKnobConfig(validationConfig, currentLimitMax, strengthMax, undefined, knobModeCount(status), status?.reference_config_version) : null;
+  const referenceApplyBlocked = !!editor && !!draft && status !== null && knobReferenceApplyBlocked(draft, editor.base, status.state, status.live_haptics_config);
   const electricalChanged = workflow.electricalDirty();
   const fieldMax = (key: FieldKey, fallback?: number) => key === "current_limit" ? currentLimitMax : key === "strength" ? strengthMax : fallback;
   const busSensing = connected && status?.bus_voltage_sensing === true;
@@ -371,7 +384,7 @@ export function KnobStudio({ onBack, reducedMotion = false }: { onBack: () => vo
   const saveDisabledReason = !connected ? "请先连接设备"
     : busy ? "正在执行操作，请稍候"
     : electricalChanged ? "请先在「电流环与硬件参数」中应用或还原电气设置"
-    : status?.state !== "idle" ? "运行中无法写 NVS，请先点击顶部「停止力反馈」"
+    : status?.state !== "idle" ? "运行中无法保存到设备，请先点击顶部「停止力反馈」"
     : undefined;
   const electricalApplyDisabled = !connected || busy || status?.state !== "idle" || !electricalChanged || conflict;
   const electricalApplyReason = !connected ? "请先连接设备"
@@ -418,28 +431,27 @@ export function KnobStudio({ onBack, reducedMotion = false }: { onBack: () => vo
   const updateFrictionless = (key: keyof KnobFrictionlessConfig, value: number) => workflow.editFrictionless(key, value);
   const updateReference = (value: KnobReferenceModeConfig) => workflow.editReference(value);
   const restoreReferenceDefaults = () => workflow.restoreReferenceDefaults();
-  const applyPreset = (selected: (typeof presets)[number]) => {
-    // Keep the original preset on older controllers without the fast-spin limits.
-    const { name: _name, ...preset } = selected === clear36 && connected && status?.detent_limits
-      ? { ...selected, strength: 24, damping: 0.007, snap: 0.58 } : selected;
-    workflow.preset({ ...preset, strength: Math.min(preset.strength, strengthMax) });
-  };
   const applyText = { editing: "正在输入 · 尚未生效", pending: "等待下发", applied: "设备已生效 · RAM", failed: "应用失败 · 保留输入" }[view.applyState];
-  const visualConfig = status?.config ?? draft;
-  const visualWidth = visualConfig.mode <= 3 ? visualConfig.width : visualConfig.reference_modes?.[String(visualConfig.mode)]?.width;
+  const visualConfig = status?.config;
+  const hold = status?.config.mode === 16 ? status.frictionless : undefined;
+  const speedReading = connected && status
+    ? (hold ? signedReading(hold.reference, 2) : status.velocity.toFixed(2)) : "—";
+  const currentReading = connected && status?.current_valid
+    ? (hold ? signedReading(status.iq * 1000, 1) : status.iq.toFixed(3)) : "—";
+  const visualWidth = !visualConfig ? undefined : visualConfig.mode <= 3 ? visualConfig.width : visualConfig.reference_modes?.[String(visualConfig.mode)]?.width;
   const voltageMagnitude = connected && status?.voltage_d !== undefined && status.voltage_q !== undefined
     ? Math.hypot(status.voltage_d, status.voltage_q) : null;
   const angle = status?.angle ?? preview;
-  const position = status?.position ?? Math.round(preview / draft.width);
+  const position = status?.position ?? 0;
   // Include measured peaks as well as the configured limit; a 4.5 A trace or
   // an observed transient must not be flattened into the former +/-1 A plot.
-  const chartRange = Math.ceil(Math.max(1, Number.isFinite(visualConfig.current_limit) ? visualConfig.current_limit : 0, ...trace.flatMap(v => [Math.abs(v.iq), Math.abs(v.target)])) * 2) / 2;
+  const chartRange = Math.ceil(Math.max(1, visualConfig && Number.isFinite(visualConfig.current_limit) ? visualConfig.current_limit : 0, ...trace.flatMap(v => [Math.abs(v.iq), Math.abs(v.target)])) * 2) / 2;
   const points = (key: "iq" | "target") => trace.map((v, i) => `${36 + i * 464 / 119},${80 - v[key] / chartRange * 65}`).join(" ");
-  const detentPeak = !validation ? knobDetentPeak(draft, connected ? status?.detent_profile ?? "" : "smart_knob") : null;
+  const detentPeak = draft && !validation ? knobDetentPeak(draft, status?.detent_profile ?? "") : null;
   return <div className="knob-studio">
     <LiquidGlass as="header" className="knob-header glass-panel">
       <button type="button" className="secondary-button" onClick={() => { if (connected) setConfirmLeave(true); else void disconnect(true); }}><ArrowLeft size={17} />产品库</button>
-      <div className="knob-title"><span className="section-kicker">SMART KNOB / ESP32-S3</span><h1>智能旋钮</h1></div>
+      <div className="knob-title"><span className="section-kicker">SMART KNOB / {isG431Knob(status) ? "STM32G431" : "USB"}</span><h1>智能旋钮</h1></div>
       <KnobBraceletButton connected={connected} status={status} epoch={view.positionEpoch} preview={preview} width={visualWidth} reducedMotion={reducedMotion} onPoll={pollFromBracelet} />
       <div className="knob-header-controls">
         <span className={`knob-state ${connected && status?.state === "active" ? "is-active" : calibrating ? "is-calibrating" : connected && status?.state === "fault" ? "is-fault" : ""}`}>{scanning ? "齿槽标定中" : connected ? status?.state === "active" && status.haptic_paused ? "高速力反馈暂停" : states[status?.state ?? "idle"] : "未连接"}</span>
@@ -465,17 +477,20 @@ export function KnobStudio({ onBack, reducedMotion = false }: { onBack: () => vo
         <span>期间请勿触碰旋钮；可随时点击右上角「停止力反馈」取消。</span>
       </div>
     </div>}
-    {!connected && status && <div className="knob-message" role="status">以下位置和设备信息是最后收到的快照，不代表设备当前状态。重新连接后读取；电流曲线已清空。</div>}
     {error && !(connected && status?.state === "fault" && error === label(status.fault)) && <div className="knob-message is-error" role="alert">{error}</div>}
     {connected && status && <KnobFaultAlert status={status} busy={busy} onClear={() => { void command("clear"); }} />}
     {connected && status?.encoder !== "MT6701" && status?.weak_magnet_allowed && (status.magnet & 0x10) !== 0 && <div className="knob-message" role="status">当前磁场偏弱，已按机械间隙限制允许调试；角度与手感精度以实测为准。</div>}
     {notice && <div className="knob-message" role="status">{notice}</div>}
     <main className="knob-layout">
       <section className="knob-live glass-panel">
-        <div className="knob-heading"><div><span className="section-kicker">触觉与位置</span><h2>感受每一个档位</h2></div><span className="knob-chip">{connected && status?.encoder ? `${status.encoder} · ` : ""}{status?.calibration.pole_pairs ?? 7} 极对</span></div>
-        <Dial angle={angle} position={position} name={knobModeName(visualConfig.mode, status)} width={visualWidth} connected={connected} snapshot={status !== null} />
+        <div className="knob-heading"><div><span className="section-kicker">{hold ? "模拟零摩擦" : "触觉与位置"}</span><h2>{hold ? "滑行与反拨" : "感受每一个档位"}</h2></div><span className="knob-chip">{connected && status?.encoder ? `${status.encoder} · ` : ""}{status ? `${status.calibration.pole_pairs} 极对` : "未连接"}</span></div>
+        <KnobDial angle={angle} position={position} name={visualConfig ? knobModeName(visualConfig.mode, status) : "界面预览"} width={visualWidth} connected={connected} status={status} />
         {!connected && !status && <label className="knob-preview">拖动预览旋钮<input aria-label="旋钮界面预览角度" type="range" min={-Math.PI} max={Math.PI} step={0.01} value={preview} onChange={e => setPreview(Number(e.target.value))} /></label>}
-        <div className="knob-metrics"><div><small>机械角度</small><strong>{(angle * 180 / Math.PI).toFixed(1)}<em>°</em></strong></div><div><small>旋转速度</small><strong>{connected ? status?.velocity.toFixed(2) : "—"}<em>rad/s</em></strong></div><div><small>q 轴电流</small><strong>{connected && status?.current_valid ? status.iq.toFixed(3) : "—"}<em>A</em></strong></div></div>
+        <div className="knob-metrics">
+          <div><small>机械角度</small><strong>{(angle * 180 / Math.PI).toFixed(1)}<em>°</em></strong></div>
+          <div><small>{hold ? "参考速度" : "旋转速度"}</small><strong>{speedReading}<em>rad/s</em></strong></div>
+          <div><small>q 轴电流</small><strong>{currentReading}<em>{hold ? "mA" : "A"}</em></strong></div>
+        </div>
         <div className="knob-actions">
           <button type="button" className="secondary-button" disabled={calibrateDisabled} title={calibrateDisabledReason} onClick={() => { void command("calibrate"); }}><RotateCcw size={16} />自动校准</button>
           <button type="button" className="secondary-button" disabled={pulseDisabled} title={pulseDisabledReason} onClick={() => { void command("pulse"); }}>触觉点击</button>
@@ -517,21 +532,30 @@ export function KnobStudio({ onBack, reducedMotion = false }: { onBack: () => vo
       </section>
       <section className="knob-settings glass-panel">
         <div className="knob-heading"><div><span className="section-kicker">触觉设计</span><h2>把手感调成你喜欢的样子</h2></div><SlidersHorizontal size={22} /></div>
+        {connected && status && draft && electrical ? <>
         <KnobModePicker status={status} mode={draft.mode} disabled={busy || preparing} onChange={mode => update("mode", mode)} />
-        {status && <p className="knob-caption">{connected ? "设备已生效" : "上次设备快照"}：{status.config.mode} · {knobModeName(status.config.mode, status)}。选择模式立即切换，参数确认后自动生效。</p>}
-        {draft.mode <= 3 && <div className="knob-presets"><span>旧模式草稿起点</span>{presets.map(p => <button type="button" key={p.name} disabled={busy || preparing} onClick={() => applyPreset(p)}>{p.name}</button>)}</div>}
+        <p className="knob-caption">当前模式 {status.config.mode} · {knobModeName(status.config.mode, status)}。选择模式立即切换，参数确认后自动生效。</p>
+        {draft.mode <= 3 && !!status.motion_presets?.length && <div className="knob-presets">
+          <span>设备预设</span>
+          {status.motion_presets.map((label, index) => <button type="button" key={label}
+            disabled={busy || preparing || view.sending || dirty || conflict}
+            title={dirty || conflict ? "请先确认或还原参数后再切换预设" : undefined}
+            onClick={() => { void workflow.applyPreset(index); }}>{label}</button>)}
+        </div>}
         <div className="knob-fields">{fields.filter(f => !f.electrical && (draft.mode <= 3 || f.key === "current_limit")).map(f => <label key={f.key} htmlFor={`knob-${f.key}`}>{f.label}<div><KnobNumberInput id={`knob-${f.key}`}  aria-label={f.label} disabled={busy || preparing} min={f.min} max={fieldMax(f.key, f.max)} step={f.step} value={Number.isFinite(draft[f.key]) ? Number((draft[f.key] * (f.key === "width" ? 180 / Math.PI : 1)).toFixed(6)) : Number.NaN} onChange={value => update(f.key, value * (f.key === "width" ? Math.PI / 180 : 1))} onCommit={delay => workflow.commit(delay)} /><span>{f.unit}</span></div></label>)}</div>
         {draft.mode >= 4 && draft.mode <= 15 && <KnobReferenceEditor key={draft.mode} mode={draft.mode} version={status?.reference_config_version} config={[1, 2].includes(status?.reference_config_version ?? 0) ? draft.reference_modes?.[String(draft.mode)] : undefined} disabled={busy || preparing} canRestore={connected} currentLimit={status?.reference_current_limit} live={status?.live_haptics_config === true} onChange={updateReference} onCommit={delay => workflow.commit(delay)} onRestore={() => { void restoreReferenceDefaults(); }} />}
         {draft.mode > 16 && <p className="knob-caption knob-reference-note">此模式由设备提供。当前上位机可选择模式与运行电流上限，专用参数编辑需要对应的协议支持。</p>}
-        {draft.mode === 16 && <section className="knob-frictionless"><h3>无摩擦参数 · 设备内执行</h3><p className="knob-caption">平均损耗补偿和速度保持由 ESP32 独立计算。scale=0 为持续零 Iq 对照。参数确认后自动生效。</p>
+        {draft.mode === 16 && <section className="knob-frictionless"><h3>模拟零摩擦</h3><p className="knob-caption">{isG431Knob(status)
+          ? "轻拨后松手即可滑行。低速时可直接反拨，速度允许轻微漂移。要停转，请轻握至静止。"
+          : "旋钮独立计算平均损耗补偿和速度保持。"}补偿倍率设为 0 可对照零 Iq 手感。参数确认后自动生效。</p>
           {draft.frictionless ? <div className="knob-fields">{frictionlessFields.map(field => <label key={field.key} htmlFor={`knob-frictionless-${field.key}`}>{field.label}<div><KnobNumberInput id={`knob-frictionless-${field.key}`}  aria-label={field.label} min={0} max={field.max} step={field.step} disabled={busy || preparing} value={Number.isFinite(draft.frictionless?.[field.key]) ? Number(draft.frictionless![field.key].toPrecision(7)) : Number.NaN} onChange={value => updateFrictionless(field.key, value)} onCommit={delay => workflow.commit(delay)} /><span>{field.unit}</span></div></label>)}</div> : <p className="knob-caption">当前设备没有提供无摩擦参数，保留设备现有配置。</p>}
         </section>}
-        <p className="knob-caption">{connected && status ? `设备已生效的电流上限：${status.config.current_limit.toFixed(2)} A。可调至 ${currentLimitMax} A。${draft.mode <= 3 ? `旧模式强度可调范围 0–${strengthMax} A/rad。` : ""}${status.current_limited ? "正在按实测电流限制目标。" : "输入确认后自动生效。"}` : `运行电流上限支持 0.02–${currentLimitMax} A；连接后按固件能力显示。`}</p>
+        <p className="knob-caption">{`设备已生效的电流上限：${status.config.current_limit.toFixed(2)} A。可调至 ${currentLimitMax} A。${draft.mode <= 3 ? `旧模式强度可调范围 0–${strengthMax} A/rad。` : ""}${status.current_limited ? "正在按实测电流限制目标。" : "输入确认后自动生效。"}`}</p>
         {detentPeak !== null && <p className="knob-caption">待应用参数的静态挡位目标峰值约 {detentPeak.target.toFixed(3)} A（限流前计算值 {detentPeak.requested.toFixed(3)} A）。{detentPeak.limited && "已达到电流上限，继续增大强度不会再提高峰值。"}此值不含运动阻尼，实测电流还受电压能力限制。</p>}
         {connected && status && draft.mode === status.config.mode && <KnobDetentLimitsNote status={status} />}
         <details className="knob-electrical"><summary>电流环与硬件参数</summary>
-          <div className="knob-fields">{fields.filter(f => f.electrical).map(f => <label key={f.key} htmlFor={`knob-${f.key}`}>{f.label}<div><KnobNumberInput id={`knob-${f.key}`}  aria-label={f.label} disabled={running || busy} min={f.min} max={fieldMax(f.key, f.max)} step={f.step} value={view.electrical[f.key as keyof typeof view.electrical]} onChange={value => update(f.key, value)} /><span>{f.unit}</span></div></label>)}
-            <label>DRV8316CT 采样增益<select disabled={running || busy} value={view.electrical.sense_gain} onChange={e => update("sense_gain", Number(e.target.value))}>{[0.15, 0.3, 0.6, 1.2].map(g => <option key={g} value={g}>{g} V/A</option>)}</select></label>
+          <div className="knob-fields">{fields.filter(f => f.electrical).map(f => <label key={f.key} htmlFor={`knob-${f.key}`}>{f.label}<div><KnobNumberInput id={`knob-${f.key}`}  aria-label={f.label} disabled={running || busy} min={f.min} max={fieldMax(f.key, f.max)} step={f.step} value={electrical[f.key as keyof typeof electrical]} onChange={value => update(f.key, value)} /><span>{f.unit}</span></div></label>)}
+            <label>采样增益<select disabled={running || busy || isG431Knob(status)} value={electrical.sense_gain} onChange={e => update("sense_gain", Number(e.target.value))}>{(isG431Knob(status) ? [status.config.sense_gain] : [0.15, 0.3, 0.6, 1.2]).map(g => <option key={g} value={g}>{g} V/A</option>)}</select></label>
           </div><p className="knob-caption">采样增益应与驱动器 GAIN 接法一致。{busSensing ? "名义母线仅作参考，运行时使用有效的实时采样。" : "无实时采样时，固件使用名义母线，请按外部测量填写。"}{status?.voltage_limit_automatic && "输出能力随母线自动更新，无需另设电压上限。"}电气参数须停机后应用。</p>
           <button type="button" className="secondary-button" disabled={electricalApplyDisabled} title={electricalApplyReason} onClick={() => { void workflow.applyElectrical(); }}>应用电气设置</button>
         </details>
@@ -539,14 +563,15 @@ export function KnobStudio({ onBack, reducedMotion = false }: { onBack: () => vo
         {conflict && <p className="knob-validation" role="alert">设备配置已变化。先还原设备参数，再重新编辑，避免旧草稿覆盖设备。</p>}
         {electricalChanged && running && <p className="knob-validation">电气参数已修改，请先停止力反馈再应用。</p>}
         {referenceApplyBlocked && !validation && <p className="knob-validation">此固件的参考模式参数需要停机应用；升级固件后支持运行中自动生效。</p>}
-        <div className="knob-apply" aria-live="polite"><span>{!connected ? "离线预览 · 连接后读取设备参数" : view.sending ? "正在下发" : applyText}</span>
+        <div className="knob-apply" aria-live="polite"><span>{view.sending ? "正在下发" : applyText}</span>
           {view.applyState === "failed" && <button type="button" className="secondary-button" disabled={!connected || busy || conflict} onClick={() => { void workflow.apply(); }}>重新应用</button>}
           {status?.live_haptics_config !== true && <button type="button" className="secondary-button" disabled={!connected || busy || !dirty || conflict || !!validation || preparing || referenceApplyBlocked} onClick={() => { void workflow.apply(); }}>应用手感参数</button>}
           <button type="button" className="secondary-button" disabled={!connected || busy || view.sending || (!dirty && !conflict)} title={!connected ? "请先连接设备" : !dirty && !conflict ? "当前参数与设备一致" : undefined} onClick={() => workflow.restore()}>还原设备参数</button>
-          <button type="button" className="secondary-button" disabled={saveDisabled} title={saveDisabledReason} onClick={() => { void command("save"); }}><Save size={16} />保存到设备 NVS</button>
+          <button type="button" className="secondary-button" disabled={saveDisabled} title={saveDisabledReason} onClick={() => { void command("save"); }}><Save size={16} />保存到设备</button>
         </div>
-        {connected && status && status.state !== "idle" && <p className="knob-hint">当前处于「{states[status.state] ?? status.state}」，如需保存到设备 NVS，请先点击顶部「停止力反馈」。</p>}
-        <p className="knob-caption">实时调整更新设备 RAM。停机后保存可在断电后保留；一键启动新完成的校准会自动保存一次，上电仍等待启动。</p>
+        {connected && status && status.state !== "idle" && <p className="knob-hint">当前处于「{states[status.state] ?? status.state}」，如需保存到设备，请先点击顶部「停止力反馈」。</p>}
+        <p className="knob-caption">调整后立即在设备 RAM 中生效。停机后点「保存到设备」可断电保留。新完成的一键启动校准会自动保存一次。上电后电机保持停机。</p>
+        </> : <p className="knob-caption">连接后从设备读取运动参数和可用预设。断开后清除本次读数和未提交的输入。</p>}
         <details className={diagnosticsAlert ? "knob-diagnostics is-alert" : "knob-diagnostics"} open={diagnosticsOpen} onToggle={event => setDiagnosticsOpen(event.currentTarget.open)}>
           <summary>
             <span className="knob-diagnostics-title">设备诊断</span>
@@ -602,7 +627,7 @@ export function KnobStudio({ onBack, reducedMotion = false }: { onBack: () => vo
             {status.host_lease_ms !== undefined && <div><dt>主机心跳租约</dt><dd>{status.host_lease_ms === 0 ? "关闭 · 可独立运行" : `${status.host_lease_ms} ms`}</dd></div>}
           </dl>{status.host_lease_ms === 0 && <p className="knob-caption">固件独立运行；上位机查询仅用于显示，断开和退出不发送停机命令。设备仍有电源时保持已启用状态。</p>}</details>}
         </details>
-        <KnobCoggingControl status={connected ? status : null} draft={draft.cogging} disabled={busy || preparing || conflict}
+        <KnobCoggingControl status={connected ? status : null} draft={draft?.cogging} disabled={busy || preparing || conflict}
           calibrationBlock={conflict ? "请先还原设备参数" : calibrateDisabledReason}
           onEdit={changes => workflow.editCogging(changes)} onCommit={delay => workflow.commitCogging(delay)}
           onCalibrate={() => { void workflow.command("calibrate_cogging"); }} onStop={() => { void workflow.stop(); }} />

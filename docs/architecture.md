@@ -8,7 +8,7 @@
 
 - **单一类型契约真源（`tauri-specta`）**：所有 Tauri commands 与 5 类事件（`device:telemetry`、`device:log`、`device:connection`、`gamebox:event`、`desktop:lifecycle`）在 `src-tauri/src/bindings.rs` 集中注册，生成 `src/bindings.ts`，并由 `typescript_bindings_are_up_to_date` 单元测试守卫漂移。前端生产代码全部通过类型化 `commands.*` / `events.*` 访问后端，不再手写 `invoke(...)` 字符串；所有硬件协议命令均已强类型化，不再使用未类型化 JSON 载荷（仅 `pet_validate_project` 接收用户导入的不可信原始 JSON）。
 - **核心协议与算法下沉至 Rust（`#![forbid(unsafe_code)]`）**：
-  - `src-tauri/crates/smartknob-core`：独立 workspace crate，承载 SmartKnob 全量遥测解析与严格字段校验、float32 边界归一化、v1/v2 参考模式差异编码、1900 字节 UTF-8 帧长预算、未知设备扩展字段保留与自动校准/启动编排；`src-tauri/src/knob.rs` 持有会话级 `last_parsed` 快照并暴露 6 个强类型命令。
+  - `src-tauri/crates/smartknob-core` 负责旋钮遥测解析、输入范围校验、差异编码、帧长预算和启动流程。`src-tauri/src/knob.rs` 仅在串口会话存续期间保留最近一次设备回报，用于校验和差异编码。G431 只下发改动的标量或分组。预设通过设备声明的编号选择，校准请求无参数。WL1 没有电机默认配置或持久化副本，断开后清除回读和未提交输入。
   - `src-tauri/crates/foc-drive`、`pc-monitor-core`、`pc-monitor-windows`、`serial-windows`：分别封装 G431 FOC 驱动协议、系统监控核心/Windows 采集与串口后端。
   - `src-tauri/src/` 领域模块：`protocol.rs` / `state.rs`（WL1 协议编解码、Flash 保存事务追踪与后端 Mock）、`kinematics.rs`（WL1 五连杆腿高正逆运动学）、`gamebox.rs`（只读串口与本地 `.bin` 固件容量/向量/CRC-32 检查）、`nfc_diff.rs` / `mifare.rs` / `nfc.rs`（PN532 通信与 MIFARE dump 字节级差异）、`deskpet_model.rs` / `deskpet.rs`（DeskPet 预设、校验、PET1 二进制编码与分块上传）、`c3_ota.rs` / `c3_ble_ota.rs`（ESP32-C3 Wi-Fi/BLE OTA）、`sticks3.rs` / `sticks3_network.rs`（StickS3 类型化 Wi-Fi/BLE 扫描与 W-DAP 引擎）。
 - **React / TypeScript 展示层职责收窄**：保留页面布局、交互草稿与防抖、图表渲染及浅层 Liquid Glass 视觉效果；硬件协议解析、字节编解码、固件检验和状态机仲裁由 Rust 权威执行。

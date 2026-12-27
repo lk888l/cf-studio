@@ -6,7 +6,7 @@ use serde_json::{Map, Value};
 use specta::Type;
 
 use crate::protocol::{knob_editable_config, knob_error_message, knob_reference_changed};
-use crate::types::{KnobCalibrationOptions, KnobConfig, KnobRunState, KnobSimpleOp, KnobTelemetry};
+use crate::types::{KnobConfig, KnobRunState, KnobSimpleOp, KnobTelemetry};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 pub struct KnobEditor {
@@ -168,15 +168,6 @@ pub fn knob_sampling_ready(sample: &KnobTelemetry) -> bool {
         && sample.encoder_age_us.is_none_or(|age| age <= 2000)
 }
 
-pub fn knob_auto_calibration_options(sample: &KnobTelemetry) -> KnobCalibrationOptions {
-    let max_current = 0.25_f64.min(sample.config.current_limit);
-    KnobCalibrationOptions {
-        current: 0.16_f64.min(max_current),
-        max_current,
-        voltage: 3.0,
-    }
-}
-
 pub fn knob_calibration_completed(sample: &KnobTelemetry) -> Result<bool, String> {
     if sample.state == KnobRunState::Fault || sample.fault != "none" {
         return Err(sample_error_text(sample));
@@ -202,7 +193,7 @@ pub fn sample_error_text(sample: &KnobTelemetry) -> String {
 pub trait KnobStartupDevice {
     fn status(&mut self) -> Result<KnobTelemetry, String>;
     fn command(&mut self, op: KnobSimpleOp) -> Result<KnobTelemetry, String>;
-    fn calibrate(&mut self, options: KnobCalibrationOptions) -> Result<KnobTelemetry, String>;
+    fn calibrate(&mut self) -> Result<KnobTelemetry, String>;
     fn is_cancelled(&self) -> bool {
         false
     }
@@ -306,8 +297,7 @@ pub fn run_knob_startup<D: KnobStartupDevice>(
     let mut calibrated = false;
     if !sample.calibration.valid {
         device.on_phase("自动校准 · 保持旋钮静置");
-        let opts = knob_auto_calibration_options(&sample);
-        let reply = device.calibrate(opts)?;
+        let reply = device.calibrate()?;
         if !reply.ok {
             return Err(sample_error_text(&reply));
         }

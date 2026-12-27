@@ -1,6 +1,5 @@
 import {
   commands,
-  type KnobCalibrationOptions,
   type KnobCalibrationQuality_Serialize,
   type KnobCalibrationReport_Serialize,
   type KnobCoggingConfig,
@@ -22,7 +21,7 @@ export type KnobConfig = KnobConfig_Serialize;
 export type KnobReferenceModeConfig = KnobReferenceModeConfig_Serialize;
 export type KnobReferenceModes = Record<string, KnobReferenceModeConfig>;
 export type KnobOp = "status" | "configure" | "calibrate" | KnobSimpleOp;
-export type { KnobCoggingConfig, KnobFrictionlessConfig, KnobCalibrationOptions, KnobSimpleOp, KnobWheelConfig };
+export type { KnobCoggingConfig, KnobFrictionlessConfig, KnobSimpleOp, KnobWheelConfig };
 export type KnobFrictionlessTelemetry = KnobFrictionlessTelemetry_Serialize;
 export type KnobCalibrationQuality = KnobCalibrationQuality_Serialize & Record<string, unknown>;
 export type KnobCalibrationReport = KnobCalibrationReport_Serialize & Record<string, unknown>;
@@ -49,14 +48,11 @@ export function knobWheelCapability(sample: KnobTelemetry | null): { gain: numbe
   return { gain: w.gain, min: Number(w.gain_min.toFixed(6)), max: Number(w.gain_max.toFixed(6)), multiplier: w.resolution_multiplier };
 }
 
-export const defaultKnobConfig: KnobConfig = {
-  bus_voltage: 11.62, sense_gain: 0.15, current_limit: 0.8,
-  current_kp: 0.4, current_ki: 200, width: Math.PI / 18, strength: 20, endstop: 8,
-  damping: 0.003, snap: 0.55, min_position: 0, max_position: 11, mode: 1,
-};
-
 export type KnobField = Exclude<keyof KnobConfig, "voltage_limit" | "cogging" | "frictionless" | "reference_modes">;
-const editableKnobKeys = Object.keys(defaultKnobConfig) as KnobField[];
+const editableKnobKeys = [
+  "bus_voltage", "sense_gain", "current_limit", "current_kp", "current_ki",
+  "width", "strength", "endstop", "damping", "snap", "min_position", "max_position", "mode",
+] as const satisfies readonly KnobField[];
 
 export const coggingModeCount = 17;
 
@@ -137,6 +133,11 @@ export function knobReferenceChanged(draft: KnobConfig, base: KnobConfig): boole
 }
 
 const legacyModeNames = ["自由旋转", "虚拟档位", "有限行程", "弹簧回中"];
+// The G431 speaks the same v1 protocol and uses the same device tag as the S3.
+export function isG431Knob(sample: KnobTelemetry | null): boolean {
+  return sample?.firmware?.startsWith("stm32g431-g2208-") ?? false;
+}
+
 export function knobModeCount(sample: KnobTelemetry | null): number {
   return sample?.mode_count ?? sample?.modes?.length ?? 4;
 }
@@ -263,12 +264,22 @@ export function validateKnobConfig(
   return null;
 }
 
+function isG431Port(port: SerialPortOption): boolean {
+  // 1209:0001 is shared by unrelated prototypes. Require the USB product string too.
+  return port.vid === 0x1209 && port.pid === 0x0001 && port.product === "SmartKnob G431";
+}
+
+export function isKnobPort(port: SerialPortOption): boolean {
+  return isG431Port(port) || (port.vid === 0x303a && (port.pid === 0x1001 || port.pid === 0x4005));
+}
+
 export function sortKnobPorts(ports: SerialPortOption[]): SerialPortOption[] {
-  const rank = (p: SerialPortOption) => p.vid === 0x303a && (p.pid === 0x1001 || p.pid === 0x4005) ? 0 : p.portType === "usb" ? 1 : 2;
+  const rank = (p: SerialPortOption) => isKnobPort(p) ? 0 : p.portType === "usb" ? 1 : 2;
   return [...ports].sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
 }
 
 export function knobPortLabel(port: SerialPortOption): string {
+  if (isG431Port(port)) return "SmartKnob STM32G431 · USB CDC";
   if (port.vid === 0x303a && port.pid === 0x4005) return "SmartKnob USB OTG · HID 滚动 + 调参";
   return port.vid === 0x303a && port.pid === 0x1001 ? "ESP32 原生 USB" : port.product ?? port.manufacturer ?? port.portType;
 }
@@ -318,7 +329,7 @@ export class KnobGateway {
       }
     };
     const result = this.tail.then(run, run);
-    this.tail = result.catch(() => undefined);
+    this.tail = result.then(() => undefined, () => undefined);
     return result;
   }
 
@@ -335,7 +346,7 @@ export class KnobGateway {
       }
       if (op === "calibrate") {
         if (requestedConfig) throw new Error("该操作不接受旋钮参数");
-        return commands.knobCalibrate(id, null);
+        return commands.knobCalibrate(id);
       }
       if (requestedConfig) throw new Error("该操作不接受旋钮参数");
       return commands.knobCommand(id, op);
@@ -351,9 +362,11 @@ export class KnobGateway {
     });
   }
 
-  calibrate(options: KnobCalibrationOptions): Promise<KnobTelemetry> {
-    const snapshot = { ...options };
-    return this.enqueue(id => commands.knobCalibrate(id, snapshot));
+  applyPreset(preset: number): Promise<KnobTelemetry> {
+    return this.enqueue(id => {
+      if (!Number.isInteger(preset) || preset < 0 || preset > 255) throw new Error("无效的设备预设编号");
+      return commands.knobApplyPreset(id, preset);
+    });
   }
 
   referenceDefaults(): Promise<KnobReferenceModes> {
@@ -364,6 +377,7 @@ export class KnobGateway {
 export const knobGateway = new KnobGateway();
 
 export const knobMessages: Record<string, string> = {
+  preset_invalid: "设备不支持所选手感预设，请重新读取设备",
   cogging_calibrate_first: "请先完成齿槽空载标定",
   verified_calibration_required: "请先完成电角度校准并通过质量验证",
   cogging_busy: "齿槽标定中，请等待结束或停止力反馈",

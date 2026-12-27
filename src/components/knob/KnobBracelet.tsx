@@ -28,7 +28,6 @@ function statusText(frame: BraceletFrame | null) {
   if (!frame) return "等待旋钮数据";
   switch (frame.state) {
     case "preview": return "离线预览";
-    case "snapshot": return "已断开 · 上次快照";
     case "fault": return "故障停机";
     case "active": return frame.paused ? "高速静音 · 仍在计数" : "实时联动";
     case "idle": return "已停机 · 跟随角度";
@@ -163,7 +162,7 @@ export function KnobBracelet({ channelId }: { channelId: number | null }) {
   const show = useCallback((next: BraceletFrame) => {
     const previous = latest.current;
     const delta = braceletDelta(previous, next);
-    if (previous?.state === "preview" && next.state !== "preview") setTotal(0);
+    if (previous && (previous.state === "preview") !== (next.state === "preview")) setTotal(0);
     else if (delta) setTotal(value => value + Math.abs(delta));
     if (next.state !== "preview") drag.current = null;
     latest.current = next;

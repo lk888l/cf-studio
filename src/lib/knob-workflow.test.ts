@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import v22 from "./__fixtures__/knob-v22-status.json";
 import { knobV32Snapshot } from "./__fixtures__/knob-v32";
-import { knobEditableConfig, knobReferenceChanged, type KnobCalibrationOptions, type KnobConfig, type KnobOp, type KnobReferenceModes, type KnobTelemetry } from "./knob";
+import { knobEditableConfig, knobReferenceChanged, type KnobConfig, type KnobOp, type KnobReferenceModes, type KnobTelemetry } from "./knob";
 import { KnobWorkflow, sameKnobValue, selectKnobPort, type KnobWorkflowGateway } from "./knob-workflow";
 
 function deferred() { let resolve!: () => void; const promise = new Promise<void>(done => { resolve = done; }); return { promise, resolve }; }
@@ -34,7 +34,7 @@ function mockWireDiff(config: KnobConfig, sample: KnobTelemetry): KnobConfig {
 class Device implements KnobWorkflowGateway {
   connected = false;
   sample: KnobTelemetry = { ...normalizedV22(), live_haptics_config: true, state: "idle", fault: "none", adc_sample_valid: true, encoder_age_us: 100, sampling_restart_required: false };
-  calls: { op: string; config?: KnobConfig; options?: KnobCalibrationOptions }[] = [];
+  calls: { op: string; config?: KnobConfig; preset?: number }[] = [];
   gate?: ReturnType<typeof deferred>;
   rejected = "";
   transportFailure = "";
@@ -47,8 +47,10 @@ class Device implements KnobWorkflowGateway {
   isConnected() { return this.connected; }
   async configureWheel(): Promise<KnobTelemetry> { throw new Error("unexpected wheel configuration"); }
   async referenceDefaults() { return structuredClone(this.sample.config.reference_modes!); }
-  async calibrate(options: KnobCalibrationOptions) {
-    this.calls.push({ op: "calibrate", options }); this.calibrating = true; this.sample.state = "offsets";
+  async applyPreset(preset: number) {
+    this.calls.push({ op: "preset", preset });
+    this.sample.config.mode = 1;
+    this.sample.config.strength += 1;
     return structuredClone(this.sample);
   }
   async request(op: KnobOp, config?: KnobConfig): Promise<KnobTelemetry> {
@@ -56,6 +58,7 @@ class Device implements KnobWorkflowGateway {
     this.calls.push({ op, config: wire });
     if (this.transportFailure === op) { this.connected = false; throw new Error("USB timeout"); }
     if (this.rejected === op) return { ...structuredClone(this.sample), ok: false, error: `${op}_failed` };
+    if (op === "calibrate") { this.calibrating = true; this.sample.state = "offsets"; }
     if (op === "configure") {
       const gate = this.gate; this.gate = undefined; if (gate) await gate.promise;
       const references = { ...this.sample.config.reference_modes, ...wire?.reference_modes };
@@ -80,10 +83,54 @@ describe("SmartKnob live workflow", () => {
   afterEach(async () => { await workflow.disconnect(); vi.useRealTimers(); });
   const tick = () => vi.advanceTimersByTimeAsync(5);
   const tune = (value: number) => {
-    const entry = workflow.snapshot().editor.draft.reference_modes!["12"]!;
+    const entry = workflow.snapshot().editor!.draft.reference_modes!["12"]!;
     workflow.editReference({ ...entry, strength: value }); workflow.commit(150);
   };
   async function active(mode = 12) { device.sample.state = "active"; device.sample.config.mode = mode; await workflow.connect("COM_TEST"); }
+
+  it("has no offline configuration and cannot replay a pending edit to a different controller", async () => {
+    const empty = { connected: false, status: null, editor: null, electrical: null, conflict: false };
+    workflow.edit("current_limit", 0.7); workflow.edit("current_kp", 8); workflow.switchMode(1); workflow.commit();
+    expect(workflow.snapshot()).toMatchObject(empty);
+    expect(workflow.dirty()).toBe(false);
+    await active(); tune(29); workflow.edit("current_ki", 18);
+    await workflow.disconnect();
+    expect(workflow.snapshot()).toMatchObject(empty);
+    expect(workflow.dirty()).toBe(false);
+    device.sample.config.current_ki += 1;
+    await workflow.connect("COM_OTHER"); await vi.advanceTimersByTimeAsync(300);
+    expect(workflow.snapshot().editor?.draft).toEqual(knobEditableConfig(device.sample.config));
+    expect(workflow.snapshot().electrical?.current_ki).toBe(device.sample.config.current_ki);
+    expect(device.writes()).toHaveLength(0);
+  });
+
+  it("clears configuration after USB loss or a failed first read", async () => {
+    await active(); tune(24); workflow.edit("current_kp", 12);
+    device.transportFailure = "status"; await workflow.poll();
+    expect(workflow.snapshot()).toMatchObject({ connected: false, status: null, editor: null, electrical: null });
+    device.transportFailure = ""; device.rejected = "status"; await workflow.connect("COM_TEST");
+    expect(device.isConnected()).toBe(false);
+    expect(workflow.snapshot()).toMatchObject({ connected: false, status: null, editor: null, electrical: null });
+    await vi.advanceTimersByTimeAsync(250);
+    expect(device.writes()).toHaveLength(0);
+  });
+
+  it("selects only a preset advertised by the current device and accepts its readback", async () => {
+    await active(1);
+    await workflow.applyPreset(0);
+    expect(device.writes()).toHaveLength(0);
+    device.sample.motion_presets = ["设备方案"]; await workflow.poll();
+    await workflow.applyPreset(1);
+    expect(device.writes()).toHaveLength(0);
+    device.sample.motion_presets = ["另一方案"]; await workflow.applyPreset(0);
+    expect(device.writes()).toHaveLength(0);
+    await workflow.applyPreset(0);
+    expect(device.writes()).toEqual([{ op: "preset", preset: 0 }]);
+    expect(workflow.snapshot().editor?.draft).toEqual(knobEditableConfig(device.sample.config));
+    expect(workflow.dirty()).toBe(false);
+    workflow.edit("current_kp", 19); await workflow.applyPreset(0);
+    expect(device.writes()).toHaveLength(1);
+  });
 
   function withCogging() {
     const v32 = knobV32Snapshot();
@@ -111,7 +158,7 @@ describe("SmartKnob live workflow", () => {
     workflow.switchMode(3); await tick();
     expect(device.writes().map(w => w.op)).toEqual(["configure", "configure"]);
     expect(device.writes()[1]?.config?.cogging).toBeUndefined();
-    expect(workflow.snapshot().editor.draft.cogging?.gain).toBe(.8);
+    expect(workflow.snapshot().editor!.draft.cogging?.gain).toBe(.8);
     expect(workflow.dirty()).toBe(false);
   });
 
@@ -139,7 +186,7 @@ describe("SmartKnob live workflow", () => {
   it("blocks invalid settings, stale firmware and enabling without a valid map", async () => {
     await active();
     workflow.editCogging({ gain: .9 }); workflow.commitCogging(); await tick();
-    expect(workflow.snapshot().editor.draft.cogging).toBeUndefined();
+    expect(workflow.snapshot().editor!.draft.cogging).toBeUndefined();
     withCogging(); device.sample.cogging!.valid = false;
     await workflow.poll();
     for (const patch of [{ gain: Number.NaN }, { gain: 1.1 }, { current_limit: .101 }, { mode_mask: -1 },
@@ -157,8 +204,8 @@ describe("SmartKnob live workflow", () => {
     device.request = (op, config) => original(op === "configure" ? "status" : op, config);
     workflow.editCogging({ gain: .8 }); workflow.commitCogging(); await tick();
     expect(workflow.snapshot().error).toContain("未确认");
-    expect(workflow.snapshot().editor.draft.cogging?.gain).toBe(.8);
-    expect(workflow.snapshot().editor.base.cogging?.gain).toBe(.5);
+    expect(workflow.snapshot().editor!.draft.cogging?.gain).toBe(.8);
+    expect(workflow.snapshot().editor!.base.cogging?.gain).toBe(.5);
   });
 
   it("starts a separate cogging scan only when verified and idle, with no enable or save", async () => {
@@ -174,7 +221,7 @@ describe("SmartKnob live workflow", () => {
     workflow.editCogging({ gain: .8 }); workflow.commitCogging();
     await workflow.stop(); await tick();
     expect(device.writes().map(w => w.op)).toEqual(["calibrate_cogging", "disable"]);
-    expect(workflow.snapshot().editor.draft.cogging?.gain).toBe(.5);
+    expect(workflow.snapshot().editor!.draft.cogging?.gain).toBe(.5);
   });
 
   it("changes the position origin only on attach and acknowledged zero, together with the reply", async () => {
@@ -201,7 +248,7 @@ describe("SmartKnob live workflow", () => {
 
   it("merges repeated adjustments, preserves editing during polling, and never restarts the motor", async () => {
     await active(); tune(21); await vi.advanceTimersByTimeAsync(80); tune(22);
-    await workflow.poll(); expect(workflow.snapshot().editor.draft.reference_modes!["12"]!.strength).toBe(22);
+    await workflow.poll(); expect(workflow.snapshot().editor!.draft.reference_modes!["12"]!.strength).toBe(22);
     await vi.advanceTimersByTimeAsync(149); expect(device.writes()).toHaveLength(0);
     await tick(); expect(device.writes()).toHaveLength(1);
     expect(device.writes()[0]!.config!.reference_modes!["12"]!.strength).toBe(22);
@@ -211,7 +258,7 @@ describe("SmartKnob live workflow", () => {
     await active(); device.gate = deferred(); const gate = device.gate;
     tune(30); await vi.advanceTimersByTimeAsync(150);
     tune(31); gate.resolve(); await tick();
-    expect(workflow.snapshot().editor.draft.reference_modes!["12"]!.strength).toBe(31);
+    expect(workflow.snapshot().editor!.draft.reference_modes!["12"]!.strength).toBe(31);
     await vi.advanceTimersByTimeAsync(150);
     expect(device.writes().map(call => call.config!.reference_modes!["12"]!.strength)).toEqual([30, 31]);
     expect(workflow.snapshot().conflict).toBe(false);
@@ -228,32 +275,32 @@ describe("SmartKnob live workflow", () => {
     expect(device.sample.config.mode).toBe(16);
     expect(device.writes()).toHaveLength(1); expect(device.writes()[0]!.config!.reference_modes).toBeUndefined();
     workflow.switchMode(12); await tick();
-    expect(Number.isNaN(workflow.snapshot().editor.draft.reference_modes!["12"]!.strength)).toBe(true);
+    expect(Number.isNaN(workflow.snapshot().editor!.draft.reference_modes!["12"]!.strength)).toBe(true);
     expect(device.sample.config.reference_modes!["12"]!.strength).toBe(20);
   });
   it("submits a valid outgoing mode before a quick sequence of mode selections", async () => {
     await active(); tune(27); workflow.switchMode(14); workflow.switchMode(16); await tick();
     const writes = device.writes(); expect(writes).toHaveLength(2);
     expect(writes[0]!.config!.reference_modes!["12"]!.strength).toBe(27);
-    expect(writes[1]!.config!.mode).toBe(16); expect(workflow.snapshot().editor.draft.mode).toBe(16);
+    expect(writes[1]!.config!.mode).toBe(16); expect(workflow.snapshot().editor!.draft.mode).toBe(16);
     for (const write of writes) expect(new TextEncoder().encode(JSON.stringify(write)).length).toBeLessThan(1900);
   });
   it("preserves invalid old-mode numbers without preventing a different mode", async () => {
     await active(1); workflow.edit("width", NaN); workflow.switchMode(12); await tick();
     expect(device.sample.config.mode).toBe(12);
-    workflow.switchMode(1); await tick(); expect(Number.isNaN(workflow.snapshot().editor.draft.width)).toBe(true);
+    workflow.switchMode(1); await tick(); expect(Number.isNaN(workflow.snapshot().editor!.draft.width)).toBe(true);
   });
   it("never includes electrical input or unchanged frictionless parameters in live requests", async () => {
     await active(); workflow.edit("current_kp", 9); tune(24); await vi.advanceTimersByTimeAsync(160);
     const config = device.writes()[0]!.config!;
     expect(config.current_kp).toBe(device.sample.config.current_kp); expect(config.frictionless).toBeUndefined();
-    expect(workflow.snapshot().electrical.current_kp).toBe(9);
+    expect(workflow.snapshot().electrical!.current_kp).toBe(9);
   });
   it("pauses on external configuration changes without overwriting either device or input", async () => {
     await active(); tune(32); device.sample.config.current_limit = 0.3; await workflow.poll(); await vi.advanceTimersByTimeAsync(200);
     expect(workflow.snapshot().conflict).toBe(true); expect(device.writes()).toHaveLength(0);
-    expect(workflow.snapshot().editor.draft.reference_modes!["12"]!.strength).toBe(32);
-    workflow.restore(); expect(workflow.snapshot().conflict).toBe(false); expect(workflow.snapshot().editor.draft.current_limit).toBe(0.3);
+    expect(workflow.snapshot().editor!.draft.reference_modes!["12"]!.strength).toBe(32);
+    workflow.restore(); expect(workflow.snapshot().conflict).toBe(false); expect(workflow.snapshot().editor!.draft.current_limit).toBe(0.3);
   });
   it("keeps old firmware reference edits pending while still switching modes", async () => {
     await active(); device.sample.live_haptics_config = false; await workflow.poll();
@@ -299,11 +346,11 @@ describe("SmartKnob live workflow", () => {
     expect(device.sample.config.strength).toBe(17); expect(device.sample.config.mode).toBe(12);
     expect(device.writes().map(call => call.op)).toEqual(["configure", "configure", "enable"]);
   });
-  it("calibrates within the current budget, saves once and then enables", async () => {
+  it("leaves calibration settings to the device, saves once and then enables", async () => {
     device.sample.calibration.valid = false; device.sample.config.current_limit = 0.1;
     await workflow.start("COM_TEST");
     expect(device.writes().map(call => call.op)).toEqual(["calibrate", "save", "enable"]);
-    expect(device.writes()[0]!.options).toEqual({ current: 0.1, max_current: 0.1, voltage: 3 });
+    expect(device.writes()[0]).toStrictEqual({ op: "calibrate", config: undefined });
     await workflow.stop(); await workflow.start("COM_TEST");
     expect(device.writes().filter(call => call.op === "save")).toHaveLength(1);
   });
@@ -359,10 +406,16 @@ describe("SmartKnob live workflow", () => {
     expect(device.sample.config.reference_modes!["11"]).toEqual(original["11"]);
     expect(device.writes().map(call => call.op)).toEqual(["configure"]);
   });
-  it("only auto-selects a unique ESP32 port, retaining explicit user selection", () => {
+  it("only auto-selects a unique knob candidate, retaining explicit user selection", () => {
     const ports = [{ name: "COM1", portType: "unknown" }, { name: "COM7", portType: "usb", vid: 0x303a, pid: 0x1001 }];
     expect(selectKnobPort(ports)).toBe("COM7"); expect(selectKnobPort(ports, "COM1")).toBe("COM1");
     expect(selectKnobPort([...ports, { ...ports[1]!, name: "COM8" }])).toBe("");
     expect(selectKnobPort(ports.slice(0, 1))).toBe("");
+    const prototype = { name: "COM6", portType: "usb", vid: 0x1209, pid: 0x0001 };
+    const g431 = { ...prototype, product: "SmartKnob G431" };
+    expect(selectKnobPort([prototype])).toBe("");
+    expect(selectKnobPort([g431])).toBe("COM6");
+    expect(selectKnobPort([...ports, g431])).toBe("");
+    expect(selectKnobPort([...ports, g431], "COM6")).toBe("COM6");
   });
 });

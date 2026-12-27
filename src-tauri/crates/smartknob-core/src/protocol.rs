@@ -4,9 +4,9 @@ use std::f64::consts::PI;
 use serde_json::{json, Map, Value};
 
 use crate::types::{
-    KnobCalibrationOptions, KnobCoggingConfig, KnobConfig, KnobDetentPeak, KnobFrictionlessConfig,
-    KnobReferenceModeConfig, KnobReferenceModes, KnobRunState, KnobTelemetry, KnobUsbWheel,
-    ParsedKnobTelemetry, MAX_KNOB_CURRENT, MAX_KNOB_STRENGTH, MAX_REQUEST_BYTES,
+    KnobCoggingConfig, KnobConfig, KnobDetentPeak, KnobFrictionlessConfig, KnobReferenceModeConfig,
+    KnobReferenceModes, KnobRunState, KnobTelemetry, KnobUsbWheel, ParsedKnobTelemetry,
+    MAX_KNOB_CURRENT, MAX_KNOB_STRENGTH, MAX_REQUEST_BYTES,
 };
 
 const MAX_SAFE_INT_U64: u64 = 9_007_199_254_740_991;
@@ -58,10 +58,6 @@ pub fn fround(value: f64) -> f64 {
 #[inline]
 pub fn to_fixed_6(value: f64) -> f64 {
     format!("{value:.6}").parse::<f64>().unwrap_or(value)
-}
-
-pub fn default_knob_config() -> KnobConfig {
-    KnobConfig::default()
 }
 
 pub fn knob_editable_config(config: &KnobConfig) -> KnobConfig {
@@ -575,21 +571,6 @@ pub fn validate_knob_config(
         }
     }
     None
-}
-
-pub fn validate_calibration_options(options: &KnobCalibrationOptions) -> Result<(), String> {
-    if !options.current.is_finite()
-        || !options.max_current.is_finite()
-        || !options.voltage.is_finite()
-        || options.current < 0.02
-        || options.current > options.max_current
-        || options.max_current > 0.25
-        || options.voltage < 0.05
-        || options.voltage > 3.0
-    {
-        return Err("自动校准参数超出范围".into());
-    }
-    Ok(())
 }
 
 // ---------- Raw JSON telemetry validation & parsing ----------
@@ -1708,6 +1689,20 @@ pub fn parse_knob_telemetry(value: Value) -> Result<ParsedKnobTelemetry, String>
     let mut telemetry: KnobTelemetry =
         serde_json::from_value(value).map_err(|e| format!("无效遥测：{e}"))?;
 
+    if let Some(labels) = &telemetry.motion_presets {
+        let mut seen = HashSet::new();
+        if labels.len() > 256
+            || labels.iter().any(|name| {
+                name.trim().is_empty()
+                    || name.len() > 96
+                    || name.chars().any(char::is_control)
+                    || !seen.insert(name.trim())
+            })
+        {
+            return Err("设备手感预设列表无效".into());
+        }
+    }
+
     if let Some(config) = &telemetry.config.cogging {
         validate_cogging(config)?;
     }
@@ -1810,7 +1805,13 @@ pub fn knob_configure_payload(
     let original = wire_config
         .as_object()
         .ok_or_else(|| "缺少设备原始参数".to_string())?;
-    let mut payload = original.clone();
+    // G431 accepts sparse patches. Never send back an unchanged motor setting
+    // from a previous read. Older S3 firmware requires the full scalar block.
+    let sparse = sample
+        .firmware
+        .as_deref()
+        .is_some_and(|v| v.starts_with("stm32g431-g2208-"));
+    let mut payload = if sparse { Map::new() } else { original.clone() };
     payload.remove("voltage_limit");
     payload.remove("cogging");
     payload.remove("frictionless");
@@ -1883,12 +1884,7 @@ pub fn knob_configure_payload(
                 .get("frictionless")
                 .and_then(Value::as_object)
                 .cloned()
-                .unwrap_or_else(|| {
-                    serde_json::to_value(cand_f)
-                        .ok()
-                        .and_then(|v| v.as_object().cloned())
-                        .unwrap_or_default()
-                });
+                .ok_or("设备没有提供模拟零摩擦参数")?;
             let prev = sample.config.frictionless.as_ref();
             macro_rules! update_f {
                 ($k:ident) => {
@@ -1991,7 +1987,7 @@ pub fn knob_configure_payload(
         }
     }
 
-    if sample.voltage_limit_automatic != Some(true) {
+    if !sparse && sample.voltage_limit_automatic != Some(true) {
         if let Some(v) = original.get("voltage_limit") {
             payload.insert("voltage_limit".into(), v.clone());
         }

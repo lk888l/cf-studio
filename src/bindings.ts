@@ -56,7 +56,8 @@ export const commands = {
 	knobCommand: (expectedSessionId: number, op: KnobSimpleOp, options?: InvokeOptions) => __TAURI_INVOKE<KnobTelemetry_Serialize>("knob_command", { expectedSessionId, op }, options),
 	knobConfigure: (expectedSessionId: number, config: KnobConfig_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<KnobTelemetry_Serialize>("knob_configure", { expectedSessionId, config }, options),
 	knobWheelConfigure: (expectedSessionId: number, wheel: KnobWheelConfig, options?: InvokeOptions) => __TAURI_INVOKE<KnobTelemetry_Serialize>("knob_wheel_configure", { expectedSessionId, wheel }, options),
-	knobCalibrate: (expectedSessionId: number, options: KnobCalibrationOptions | null, _options?: InvokeOptions) => __TAURI_INVOKE<KnobTelemetry_Serialize>("knob_calibrate", { expectedSessionId, options }, _options),
+	knobCalibrate: (expectedSessionId: number, options?: InvokeOptions) => __TAURI_INVOKE<KnobTelemetry_Serialize>("knob_calibrate", { expectedSessionId }, options),
+	knobApplyPreset: (expectedSessionId: number, preset: number, options?: InvokeOptions) => __TAURI_INVOKE<KnobTelemetry_Serialize>("knob_apply_preset", { expectedSessionId, preset }, options),
 	knobReferenceDefaults: (expectedSessionId: number, options?: InvokeOptions) => __TAURI_INVOKE<{ [key in string]: KnobReferenceModeConfig_Serialize }>("knob_reference_defaults", { expectedSessionId }, options),
 	scanBluetoothDevices: (options?: InvokeOptions) => __TAURI_INVOKE<BluetoothDeviceOption_Serialize[]>("scan_bluetooth_devices", undefined, options),
 	connectDevice: (config: SerialConfig_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ConnectionSnapshot_Serialize>("connect_device", { config }, options),
@@ -699,12 +700,6 @@ export type KnobCalibration = {
 	electrical_zero: number,
 };
 
-export type KnobCalibrationOptions = {
-	current: number,
-	max_current: number,
-	voltage: number,
-};
-
 export type KnobCalibrationQuality = KnobCalibrationQuality_Serialize | KnobCalibrationQuality_Deserialize;
 
 export type KnobCalibrationQuality_Deserialize = {
@@ -1041,6 +1036,8 @@ export type KnobTelemetry_Deserialize = {
 	pwm_profile?: string | null,
 	mode_count?: number | null,
 	modes?: string[] | null,
+	/**  Device-owned preset labels. Their indices are the only preset inputs on USB. */
+	motion_presets?: string[] | null,
 	mode_name?: string | null,
 	reference_preset?: number | null,
 	reference_config_version?: number | null,
@@ -1193,6 +1190,8 @@ export type KnobTelemetry_Serialize = {
 	pwm_profile?: string,
 	mode_count?: number,
 	modes?: string[],
+	/**  Device-owned preset labels. Their indices are the only preset inputs on USB. */
+	motion_presets?: string[],
 	mode_name?: string,
 	reference_preset?: number,
 	reference_config_version?: number,

@@ -1,5 +1,5 @@
 //! Versioned SmartKnob USB configuration and observation session.
-//! The ESP32 owns its motor loop. Connecting only reads status; detaching,
+//! Firmware owns motor settings and control. Connecting only reads status; detaching,
 //! dropping a session, or losing transport never sends a motor command.
 use crate::bindings::JsU64;
 use serde::{Deserialize, Serialize};
@@ -7,9 +7,8 @@ use serde_json::{json, Value};
 use serialport::SerialPort;
 use smartknob_core::{
     knob_configure_payload, knob_error_message, knob_wheel_gain_bounds, parse_knob_telemetry,
-    validate_calibration_options, validate_knob_request_size, validate_knob_wheel_gain,
-    KnobCalibrationOptions, KnobConfig, KnobReferenceModes, KnobRunState, KnobSimpleOp,
-    KnobTelemetry, KnobWheelConfig, ParsedKnobTelemetry,
+    validate_knob_request_size, validate_knob_wheel_gain, KnobConfig, KnobReferenceModes,
+    KnobRunState, KnobSimpleOp, KnobTelemetry, KnobWheelConfig, ParsedKnobTelemetry,
 };
 use specta::Type;
 use std::collections::HashMap;
@@ -57,6 +56,7 @@ fn valid_request(request: &Value) -> bool {
             Some(
                 "status"
                     | "configure"
+                    | "preset"
                     | "calibrate"
                     | "calibrate_cogging"
                     | "enable"
@@ -71,7 +71,14 @@ fn valid_request(request: &Value) -> bool {
             )
         )
         && request.to_string().len() <= 1900
+        && (request["op"] != "calibrate"
+            || request.as_object().is_some_and(|fields| fields.len() == 1))
         && (request["op"] != "configure" || request["config"].is_object())
+        && (request["op"] != "preset"
+            || (request.as_object().is_some_and(|fields| fields.len() == 2)
+                && request["preset"]
+                    .as_u64()
+                    .is_some_and(|id| id <= u8::MAX.into())))
         && (request["op"] != "wheel_configure"
             || serde_json::from_value::<KnobWheelConfig>(request["wheel"].clone())
                 .is_ok_and(|wheel| validate_knob_wheel_gain(wheel.gain).is_ok()))
@@ -275,6 +282,27 @@ impl KnobState {
             .as_mut()
             .filter(|s| s.id == id)
             .ok_or("旋钮会话已失效")?;
+        if request["op"] == "preset" {
+            let status = &session
+                .last_parsed
+                .as_ref()
+                .ok_or("请先读取旋钮状态")?
+                .telemetry;
+            let index = request["preset"].as_u64().ok_or("缺少手感预设编号")? as usize;
+            if status
+                .motion_presets
+                .as_ref()
+                .and_then(|list| list.get(index))
+                .is_none()
+            {
+                return Err("设备未提供此手感预设".into());
+            }
+            if !matches!(status.state, KnobRunState::Idle | KnobRunState::Active)
+                || status.fault != "none"
+            {
+                return Err("请等待当前动作结束或清除故障后再选择预设".into());
+            }
+        }
         if request["op"] == "calibrate_cogging" {
             let status = &session
                 .last_parsed
@@ -315,8 +343,10 @@ impl KnobState {
         }
         let parsed = session.request(request).and_then(parse_knob_telemetry);
         match parsed {
-            Ok(sample) => {
-                let telemetry = sample.telemetry.clone();
+            Ok(mut sample) => {
+                let defaults = sample.telemetry.reference_defaults.take();
+                let mut telemetry = sample.telemetry.clone();
+                telemetry.reference_defaults = defaults;
                 session.last_parsed = Some(sample);
                 Ok(telemetry)
             }
@@ -365,6 +395,9 @@ impl KnobState {
             return Err("请先读取设备状态，再修改旋钮参数".into());
         };
         let payload = knob_configure_payload(&config, &last.telemetry, &last.wire_config)?;
+        if payload.as_object().is_some_and(|fields| fields.is_empty()) {
+            return Ok(last.telemetry.clone());
+        }
         let request = json!({ "op": "configure", "config": payload });
         validate_knob_request_size(&request)?;
         if !valid_request(&request) {
@@ -383,24 +416,11 @@ impl KnobState {
             }
         }
     }
-    pub fn calibrate(
-        &self,
-        id: u64,
-        options: Option<KnobCalibrationOptions>,
-    ) -> Result<KnobTelemetry, String> {
-        let request = match options {
-            Some(opts) => {
-                validate_calibration_options(&opts)?;
-                json!({
-                    "op": "calibrate",
-                    "current": opts.current,
-                    "max_current": opts.max_current,
-                    "voltage": opts.voltage,
-                })
-            }
-            None => json!({ "op": "calibrate" }),
-        };
-        self.exchange_parsed(id, request)
+    pub fn calibrate(&self, id: u64) -> Result<KnobTelemetry, String> {
+        self.exchange_parsed(id, json!({ "op": "calibrate" }))
+    }
+    pub fn apply_preset(&self, id: u64, preset: u8) -> Result<KnobTelemetry, String> {
+        self.exchange_parsed(id, json!({ "op": "preset", "preset": preset }))
     }
     pub fn reference_defaults(&self, id: u64) -> Result<KnobReferenceModes, String> {
         {
@@ -893,11 +913,22 @@ pub fn knob_snapshot(app: AppHandle) -> Result<KnobSnapshot, String> {
 pub async fn knob_calibrate(
     app: AppHandle,
     expected_session_id: JsU64,
-    options: Option<KnobCalibrationOptions>,
+) -> Result<KnobTelemetry, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<KnobState>().calibrate(expected_session_id.0)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+#[tauri::command]
+pub async fn knob_apply_preset(
+    app: AppHandle,
+    expected_session_id: JsU64,
+    preset: u8,
 ) -> Result<KnobTelemetry, String> {
     tauri::async_runtime::spawn_blocking(move || {
         app.state::<KnobState>()
-            .calibrate(expected_session_id.0, options)
+            .apply_preset(expected_session_id.0, preset)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -1209,6 +1240,152 @@ mod tests {
         assert_eq!(mock.lock().unwrap().requests.len(), 2);
     }
     #[test]
+    #[ignore = "Requires an idle, calibrated USB G431 on SMARTKNOB_G431_TEST_PORT. Changes RAM only."]
+    fn real_g431_device_owned_motion_presets() -> Result<(), String> {
+        let port = std::env::var("SMARTKNOB_G431_TEST_PORT").map_err(|e| e.to_string())?;
+        let state = KnobState::default();
+        let id = state.connect(&port)?.session_id.ok_or("no session")?;
+        let idle = |s: &KnobTelemetry| {
+            if s.ok
+                && s.firmware.as_deref() == Some("stm32g431-g2208-v1")
+                && s.state == KnobRunState::Idle
+                && s.fault == "none"
+                && s.calibration.valid
+                && s.adc_sample_valid == Some(true)
+                && s.bus_voltage_valid == Some(true)
+                && !s.current_valid
+                && s.duty.iter().all(|d| *d == 0.0)
+                && s.target == 0.0
+                && s.velocity.abs() < 0.5
+            {
+                Ok(())
+            } else {
+                Err("idle G431 required".to_owned())
+            }
+        };
+        let first = state.status(id)?;
+        idle(&first)?;
+        let labels = first
+            .motion_presets
+            .as_ref()
+            .ok_or("missing device presets")?;
+        let defaults = state.reference_defaults(id)?;
+        if labels.len() != 6 || defaults.len() != 12 {
+            return Err("missing device defaults".into());
+        }
+        // Retain only the exact five affected wire fields for this idle test.
+        let restore: Value = {
+            let lock = state.0.lock().unwrap();
+            let original = &lock
+                .as_ref()
+                .unwrap()
+                .last_parsed
+                .as_ref()
+                .unwrap()
+                .wire_config;
+            ["mode", "width", "strength", "damping", "snap"]
+                .into_iter()
+                .map(|key| (key, original[key].clone()))
+                .collect()
+        };
+        let exercise = || -> Result<(), String> {
+            let mut seen = Vec::new();
+            for index in 0..labels.len() {
+                idle(&state.status(id)?)?;
+                let reply = state.apply_preset(id, index as u8)?;
+                idle(&reply)?;
+                let status = state.status(id)?;
+                idle(&status)?;
+                let mut expected = first.config.clone();
+                let c = &reply.config;
+                expected.mode = c.mode;
+                expected.width = c.width;
+                expected.strength = c.strength;
+                expected.damping = c.damping;
+                expected.snap = c.snap;
+                if c != &expected
+                    || status.config != expected
+                    || seen.contains(c)
+                    || status.calibration != first.calibration
+                    || status.motion_presets != first.motion_presets
+                {
+                    return Err(
+                        "preset changed unrelated fields, duplicated a setting or failed readback"
+                            .into(),
+                    );
+                }
+                seen.push(expected);
+            }
+            let mut mode_only = state.status(id)?.config;
+            mode_only.mode = first.config.mode;
+            if state.configure(id, mode_only.clone())?.config != mode_only {
+                return Err("mode switch changed unrelated fields".into());
+            }
+            Ok(())
+        };
+        let result = exercise();
+        idle(&state.status(id)?)?;
+        state.exchange_parsed(id, json!({"op":"configure","config":restore}))?;
+        let after = state.status(id)?;
+        idle(&after)?;
+        if after.config != first.config
+            || after.calibration != first.calibration
+            || after.calibration_quality != first.calibration_quality
+            || state.reference_defaults(id)? != defaults
+        {
+            return Err("configuration was not restored".into());
+        }
+        state.disconnect(Some(id))?;
+        let new_id = state.connect(&port)?.session_id.ok_or("reconnect failed")?;
+        if state.apply_preset(new_id, 0).is_ok() {
+            return Err("stale preset capability".into());
+        }
+        let reconnect = state.status(new_id)?;
+        idle(&reconnect)?;
+        state.disconnect(Some(new_id))?;
+        if reconnect.config != first.config || reconnect.calibration != first.calibration {
+            return Err("unexpected configuration after reconnect".into());
+        }
+        result
+    }
+
+    #[test]
+    fn preset_and_calibration_never_send_desktop_motor_settings() {
+        let mut packet: Value = serde_json::from_str(include_str!(
+            "../../src/lib/__fixtures__/knob-v22-status.json"
+        ))
+        .unwrap();
+        packet["firmware"] = json!("stm32g431-g2208-v1");
+        packet["state"] = json!("idle");
+        packet["fault"] = json!("none");
+        let (session, mock) = mock_session(42);
+        let state = KnobState::default();
+        mock.lock().unwrap().reply = Some(packet.clone());
+        state.establish(session).unwrap();
+        assert!(state.apply_preset(42, 0).is_err());
+        let initial = state.status(42).unwrap();
+        state.configure(42, initial.config).unwrap();
+        assert!(state.apply_preset(42, 0).is_err());
+        packet["motion_presets"] = json!(["设备选项"]);
+        mock.lock().unwrap().reply = Some(packet);
+        state.status(42).unwrap();
+        assert!(state.apply_preset(41, 0).is_err());
+        assert!(state.apply_preset(42, 1).is_err());
+        assert!(!valid_request(
+            &json!({"op":"preset","preset":0,"config":{}})
+        ));
+        assert!(!valid_request(&json!({"op":"calibrate","current":0.1})));
+        state.apply_preset(42, 0).unwrap();
+        state.calibrate(42).unwrap();
+        state.disconnect(Some(42)).unwrap();
+        assert!(state.0.lock().unwrap().is_none());
+        let requests = &mock.lock().unwrap().requests;
+        assert_eq!(requests.len(), 5);
+        assert_eq!(requests[3], json!({"id":4,"op":"preset","preset":0}));
+        assert_eq!(requests[4], json!({"id":5,"op":"calibrate"}));
+    }
+
+    #[test]
     fn only_explicit_motor_operations_are_written() {
         let (session, mock) = mock_session(7);
         let state = KnobState::default();
@@ -1252,7 +1429,10 @@ mod tests {
         let state = KnobState::default();
         state.establish(session).unwrap();
         assert!(state
-            .configure(80, smartknob_core::default_knob_config())
+            .configure(
+                80,
+                parse_knob_telemetry(v8.clone()).unwrap().telemetry.config
+            )
             .unwrap_err()
             .contains("先读取设备状态"));
         assert!(state.snapshot().unwrap().connected);
@@ -1816,8 +1996,9 @@ mod tests {
             final_state["calibration_quality"],
             initial["calibration_quality"]
         );
-        let report = json!({"passed":true,"initial":initial,"before_detach":before,
-            "after_reattach":after,"final":final_state});
+        // Hardware test reports must never persist config or calibration values.
+        let report = json!({"passed":true, "running_while_detached":true,
+            "restored":true, "final_state":final_state["state"]});
         println!("{}", serde_json::to_string_pretty(&report).unwrap());
         if let Ok(path) = std::env::var("SMARTKNOB_TEST_REPORT") {
             let file = std::fs::OpenOptions::new()

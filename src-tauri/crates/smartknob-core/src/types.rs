@@ -226,31 +226,6 @@ pub struct KnobConfig {
     pub extra: BTreeMap<String, Value>,
 }
 
-impl Default for KnobConfig {
-    fn default() -> Self {
-        Self {
-            bus_voltage: 11.62,
-            sense_gain: 0.15,
-            current_limit: 0.8,
-            voltage_limit: None,
-            current_kp: 0.4,
-            current_ki: 200.0,
-            width: std::f64::consts::PI / 18.0,
-            strength: 20.0,
-            endstop: 8.0,
-            damping: 0.003,
-            snap: 0.55,
-            min_position: 0,
-            max_position: 11,
-            mode: 1,
-            cogging: None,
-            frictionless: None,
-            reference_modes: None,
-            extra: BTreeMap::new(),
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 pub struct KnobFrictionlessTelemetry {
     pub phase: u8,
@@ -487,6 +462,9 @@ pub struct KnobTelemetry {
     pub mode_count: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub modes: Option<Vec<String>>,
+    /// Device-owned preset labels. Their indices are the only preset inputs on USB.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub motion_presets: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -821,16 +799,6 @@ pub struct KnobTelemetry {
     pub duty: Vec<f64>,
     pub config: KnobConfig,
     pub calibration: KnobCalibration,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Type)]
-pub struct KnobCalibrationOptions {
-    #[specta(type = specta_typescript::Number)]
-    pub current: f64,
-    #[specta(type = specta_typescript::Number)]
-    pub max_current: f64,
-    #[specta(type = specta_typescript::Number)]
-    pub voltage: f64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Type)]
